@@ -227,8 +227,12 @@ func (c *Chat) runTools(ctx context.Context, resp *anthropic.Message) []anthropi
 		if !ok {
 			continue
 		}
-		out, isErr := c.runTool(ctx, use.Name, []byte(use.JSON.Input.Raw()))
+		input := []byte(use.JSON.Input.Raw())
+		out, isErr := c.runTool(ctx, use.Name, input)
 		slog.Info("tool", "name", use.Name, "error", isErr)
+		if use.Name == wbPrefix+"execute_tools" && !isErr {
+			c.recordTavilyCredits(ctx, input, out)
+		}
 		results = append(results, anthropic.NewToolResultBlock(use.ID, out, isErr))
 	}
 	return results
@@ -285,4 +289,46 @@ func (c *Chat) GoQuota(ctx context.Context) (string, error) {
 			max(0, 100-m.m.Percent), m.m.ResetsAt.In(wib).Format("2 Jan 15:04 WIB"))
 	}
 	return b.String(), nil
+}
+
+// Tavily's GET /usage reported 0 while its dashboard showed credits used, so
+// the bot counts its own Tavily spend from the documented rates: search 1
+// credit (advanced 2), extract basic 1 credit per 5 successful URLs.
+func (c *Chat) recordTavilyCredits(ctx context.Context, input []byte, output string) {
+	var in struct {
+		Executions []struct {
+			Tool string `json:"tool"`
+			Args struct {
+				Depth string `json:"depth"`
+			} `json:"args"`
+		} `json:"executions"`
+	}
+	var out struct {
+		Results []struct {
+			Error any `json:"error"`
+		} `json:"results"`
+	}
+	if json.Unmarshal(input, &in) != nil || json.Unmarshal([]byte(output), &out) != nil {
+		return
+	}
+	for i, e := range in.Executions {
+		if i >= len(out.Results) || out.Results[i].Error != nil {
+			continue // failed calls are not billed
+		}
+		var credits float64
+		switch e.Tool {
+		case "tavily_search":
+			credits = 1
+			if e.Args.Depth == "advanced" {
+				credits = 2
+			}
+		case "tavily_extract":
+			credits = 0.2
+		default:
+			continue
+		}
+		if err := c.store.AddCredits(ctx, "tavily", e.Tool, credits); err != nil {
+			slog.Warn("record tavily credits", "err", err)
+		}
+	}
 }

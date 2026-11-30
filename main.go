@@ -404,7 +404,12 @@ func usageReport(ctx context.Context, chat *Chat) string {
 	}
 
 	b.WriteString("\nTavily (key disimpan di workbench)\n")
+	if total, calls, err := chat.store.CreditsSince(ctx, "tavily", month); err == nil {
+		fmt.Fprintf(&b, "- dipakai bot bulan ini: %.1f kredit (%d search, %d extract), hitungan bot\n",
+			total, calls["tavily_search"], calls["tavily_extract"])
+	}
 	b.WriteString(tavilyUsage(ctx, chat))
+	b.WriteString("- catatan: API Tavily bisa tertinggal (sempat 0 saat dashboard 9). Angka resmi ada di app.tavily.com\n")
 
 	b.WriteString("\nWorkbench (WORKBENCH_API_KEY)\n")
 	if chat.wb != nil {
@@ -459,14 +464,14 @@ func tavilyUsage(ctx context.Context, chat *Chat) string {
 	k, a := r.Result.Key, r.Result.Account
 	var b strings.Builder
 	if k.Limit != nil && k.Remaining != nil {
-		fmt.Fprintf(&b, "- kredit key: %d / %d terpakai, sisa %d (search %d, extract %d)\n",
+		fmt.Fprintf(&b, "- menurut API, key: %d / %d terpakai, sisa %d (search %d, extract %d)\n",
 			k.Usage, *k.Limit, *k.Remaining, k.SearchUsage, k.ExtractUsage)
 	} else {
-		fmt.Fprintf(&b, "- kredit key: %d terpakai, tanpa batas per key (search %d, extract %d)\n",
+		fmt.Fprintf(&b, "- menurut API, key: %d terpakai, tanpa batas per key (search %d, extract %d)\n",
 			k.Usage, k.SearchUsage, k.ExtractUsage)
 	}
 	if a.PlanLimit != nil && a.PlanRemaining != nil {
-		fmt.Fprintf(&b, "- paket %s: %d / %d terpakai, sisa %d\n", a.CurrentPlan, a.PlanUsage, *a.PlanLimit, *a.PlanRemaining)
+		fmt.Fprintf(&b, "- menurut API, paket %s: %d / %d terpakai, sisa %d\n", a.CurrentPlan, a.PlanUsage, *a.PlanLimit, *a.PlanRemaining)
 	}
 	return b.String()
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -174,12 +175,26 @@ func TestUsageReportShowsTavily(t *testing.T) {
 	chat.UseWorkbench(wb)
 	report := usageReport(context.Background(), chat)
 	for _, want := range []string{
-		"kredit key: 15 / 1000 terpakai, sisa 985 (search 10, extract 5)",
-		"paket Researcher: 15 / 1000 terpakai, sisa 985",
+		"menurut API, key: 15 / 1000 terpakai, sisa 985 (search 10, extract 5)",
+		"menurut API, paket Researcher: 15 / 1000 terpakai, sisa 985",
 		"Workbench (WORKBENCH_API_KEY)\n- terhubung",
 	} {
 		if !strings.Contains(report, want) {
 			t.Errorf("missing %q in:\n%s", want, report)
 		}
+	}
+}
+
+func TestTavilyCreditsAreCounted(t *testing.T) {
+	chat := newTestChat(t, &fakeLLM{})
+	ctx := context.Background()
+	in := []byte(`{"executions":[{"tool":"tavily_search","args":{"query":"a","depth":"advanced"}},` +
+		`{"tool":"tavily_search","args":{"query":"b"}},{"tool":"tavily_extract","args":{"url":"https://example.com"}},` +
+		`{"tool":"tavily_search","args":{"query":"c"}},{"tool":"browser_start"}]}`)
+	out := `{"results":[{"result":{}},{"result":{}},{"result":{}},{"error":"rate limit"},{"result":{}}]}`
+	chat.recordTavilyCredits(ctx, in, out)
+	total, calls, err := chat.store.CreditsSince(ctx, "tavily", time.Now().Add(-time.Minute))
+	if err != nil || total < 3.19 || total > 3.21 || calls["tavily_search"] != 2 || calls["tavily_extract"] != 1 {
+		t.Fatalf("total=%v calls=%v err=%v; want 3.2 credits, 2 search, 1 extract (failed call not billed)", total, calls, err)
 	}
 }

@@ -48,6 +48,15 @@ CREATE TABLE IF NOT EXISTS usage (
 	cache_write   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS usage_created ON usage (created_at);
+
+CREATE TABLE IF NOT EXISTS tool_credits (
+	id         INTEGER PRIMARY KEY,
+	created_at TEXT    NOT NULL,
+	service    TEXT    NOT NULL,
+	tool       TEXT    NOT NULL,
+	credits    REAL    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tool_credits_created ON tool_credits (service, created_at);
 `
 
 func OpenStore(path string) (*Store, error) {
@@ -166,6 +175,37 @@ func (s *Store) UsageSince(ctx context.Context, since time.Time) (Usage, error) 
 		FROM usage WHERE created_at >= ?`, since.UTC().Format(time.RFC3339)).
 		Scan(&u.Requests, &u.Input, &u.Output, &u.CacheRead, &u.CacheWrite)
 	return u, err
+}
+
+// AddCredits records credits the bot spent on a metered third-party tool.
+func (s *Store) AddCredits(ctx context.Context, service, tool string, credits float64) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO tool_credits (created_at, service, tool, credits) VALUES (?, ?, ?, ?)`,
+		now(), service, tool, credits)
+	return err
+}
+
+// CreditsSince sums credits per tool for one service since a time.
+func (s *Store) CreditsSince(ctx context.Context, service string, since time.Time) (total float64, calls map[string]int, err error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT tool, count(*), coalesce(sum(credits),0) FROM tool_credits
+		WHERE service = ? AND created_at >= ? GROUP BY tool`, service, since.UTC().Format(time.RFC3339))
+	if err != nil {
+		return 0, nil, err
+	}
+	defer rows.Close()
+	calls = map[string]int{}
+	for rows.Next() {
+		var tool string
+		var n int
+		var c float64
+		if err := rows.Scan(&tool, &n, &c); err != nil {
+			return 0, nil, err
+		}
+		calls[tool] = n
+		total += c
+	}
+	return total, calls, rows.Err()
 }
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
