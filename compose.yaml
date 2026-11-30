@@ -1,5 +1,8 @@
 services:
   bot:
+    # CI pushes ghcr.io/...:<commit sha>; scripts/deploy.sh sets IMAGE_TAG.
+    # Locally, `docker compose up --build` builds the same name from source.
+    image: ghcr.io/trisatyaelisa-dev/satya-bot:${IMAGE_TAG:-latest}
     build: .
     restart: unless-stopped
     env_file: .env
@@ -9,3 +12,4 @@ services:
       # Mount the directory, not the file: status.sh replaces status.json via
       # rename, and a single-file bind mount would keep pointing at the old one.
       - ${STATUS_DIR:-./testdata}:/status:ro
+    mem_limit: 32m
