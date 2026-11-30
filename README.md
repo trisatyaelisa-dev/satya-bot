@@ -24,6 +24,17 @@ per day and month (recorded per request in SQLite) and the OpenCode Go
 allowance meters. Without `OPENCODE_API_KEY` chat is off and the rest still
 works.
 
+With `WORKBENCH_API_KEY` the bot is an MCP client of workbench
+(`WORKBENCH_URL`, default https://mcp.trisatya.dev/mcp): `search_tools`,
+`get_tool_schema`, `execute_tools` and `list_integrations` are offered to the
+model as `wb_*`. Before `execute_tools` runs, each plugin tool's effect label is
+looked up; only `read` tools plus `browser_start`, `browser_navigate` and
+`browser_close` are allowed, because the model reads untrusted pages and
+workbench holds the owner's logged-in browser and OAuth tokens. `connect`,
+`get_auth_url` and `curl_session` are not offered. Web search through the
+workbench browser uses Bing; Google, DuckDuckGo and Mojeek answer the VPS with
+a captcha.
+
 Messages from any other chat are ignored and logged with their chat id.
 
 ## Run locally

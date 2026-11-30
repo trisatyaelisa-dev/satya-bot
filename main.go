@@ -37,6 +37,9 @@ type config struct {
 	tavilyKey  string // empty: no web_search tool
 
 	conversationIdle time.Duration
+
+	workbenchURL string
+	workbenchKey string // empty: no workbench tools
 }
 
 func main() {
@@ -65,8 +68,19 @@ func main() {
 		}
 		defer store.Close()
 		chat = NewChat(cfg, store)
+		if cfg.workbenchKey != "" {
+			wb := NewWorkbench(cfg.workbenchURL, cfg.workbenchKey)
+			if err := wb.Start(ctx); err != nil {
+				// Not fatal: the bot works without workbench tools.
+				slog.Error("workbench", "url", cfg.workbenchURL, "err", err)
+			} else {
+				chat.UseWorkbench(wb)
+				defer wb.Close()
+			}
+		}
 	}
 	slog.Info("started", "bot", name, "chat_id", cfg.chatID, "status_file", cfg.statusFile,
+		"workbench", chat != nil && chat.wb != nil,
 		"chat", chat != nil, "model", cfg.llmModel, "db", cfg.dbPath, "web_search", cfg.tavilyKey != "")
 
 	if err := tg.SetMyCommands(ctx, commands); err != nil {
@@ -93,6 +107,9 @@ func loadConfig() (config, error) {
 		tavilyKey:     os.Getenv("TAVILY_API_KEY"),
 
 		conversationIdle: 3 * time.Hour,
+
+		workbenchURL: envOr("WORKBENCH_URL", "https://mcp.trisatya.dev/mcp"),
+		workbenchKey: os.Getenv("WORKBENCH_API_KEY"),
 	}
 	if cfg.token == "" {
 		return cfg, fmt.Errorf("TELEGRAM_BOT_TOKEN is empty")

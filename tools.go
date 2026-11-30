@@ -79,6 +79,9 @@ var wikiLangSchema = map[string]any{
 }
 
 func (c *Chat) runTool(ctx context.Context, name string, input []byte) (string, bool) {
+	if c.wb != nil && strings.HasPrefix(name, wbPrefix) {
+		return c.wb.Run(ctx, name, input)
+	}
 	switch name {
 	case "get_vps_status":
 		return c.vpsStatus()
