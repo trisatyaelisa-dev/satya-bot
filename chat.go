@@ -55,7 +55,7 @@ Cara menjawab:
 - Jangan mengarang angka, kutipan, atau URL. Sebutkan sumber kalau jawabanmu berasal dari tool.
 
 Tool:
-- get_vps_status: kondisi VPS trisatya.dev dan service-nya (grafana, keycloak, workbench).
+- get_vps_status: kondisi VPS trisatya.dev dan service-nya (grafana, keycloak, workbench, dan satya-bot sendiri).
 - get_exchange_rate: kurs referensi ECB harian. Sebutkan tanggal kursnya; ini bukan kurs jual/beli bank.
 - wikipedia_search lalu wikipedia_article: fakta umum yang perlu dipastikan.`
 

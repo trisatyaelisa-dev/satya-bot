@@ -71,9 +71,12 @@ func Summary(s Status, now time.Time) string {
 		formatUptime(s.Host.UptimeS), s.Host.MemUsedPct, s.Host.Load1, s.Host.Containers)
 	for _, name := range sortedNames(s.Services) {
 		svc := s.Services[name]
-		if svc.OK {
+		switch {
+		case svc.OK && svc.MS < 0: // container check, no response time
+			fmt.Fprintf(&b, "\nUP   %s", name)
+		case svc.OK:
 			fmt.Fprintf(&b, "\nUP   %s %dms", name, svc.MS)
-		} else {
+		default:
 			fmt.Fprintf(&b, "\nDOWN %s", name)
 		}
 	}
