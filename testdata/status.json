@@ -1,0 +1,1 @@
+{"updated_at":"2026-11-30T03:48:01Z","host":{"uptime_s":1617008,"mem_used_pct":48,"load1":0.02,"containers":8},"services":{"grafana":{"ok":true,"ms":1},"keycloak":{"ok":true,"ms":1},"workbench":{"ok":true,"ms":1}}}

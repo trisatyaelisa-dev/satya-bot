@@ -1,0 +1,11 @@
+services:
+  bot:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      STATUS_FILE: /status/status.json
+    volumes:
+      # Mount the directory, not the file: status.sh replaces status.json via
+      # rename, and a single-file bind mount would keep pointing at the old one.
+      - ${STATUS_DIR:-./testdata}:/status:ro
