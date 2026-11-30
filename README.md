@@ -8,7 +8,10 @@ minute by `trisatya.dev/scripts/status.sh`) and sends:
 - a summary on `/status`
 
 Any other text goes to Claude (`claude-haiku-5-5` through OpenCode Go's
-Anthropic Messages endpoint) with one tool, `get_vps_status`. History is kept
+Anthropic Messages endpoint) with two tools: `get_vps_status` and
+`get_exchange_rate` (ECB daily reference rates via api.frankfurter.dev). It
+has no general web access; OpenCode Go accepts but does not run Claude's
+server-side web search tool. History is kept
 per chat in SQLite (`data/bot.db`); `/reset` starts a new conversation and
 only the current one is sent to the model. Without `OPENCODE_API_KEY` chat is
 off and the rest still works.

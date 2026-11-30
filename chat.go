@@ -2,10 +2,10 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -15,12 +15,14 @@ import (
 
 // Chat answers free-form messages with Claude through an Anthropic
 // Messages-compatible endpoint (OpenCode Go by default), with the chat
-// history from Store and one tool, get_vps_status.
+// history from Store and the tools in tools.go.
 type Chat struct {
 	client     anthropic.Client
 	model      string
 	store      *Store
 	statusFile string
+	ratesURL   string // Frankfurter API base, overridden in tests
+	http       *http.Client
 }
 
 const (
@@ -31,15 +33,12 @@ const (
 const systemPrompt = `Kamu adalah satya-bot, asisten pribadi di Telegram untuk pemilik VPS trisatya.dev.
 Jawab dengan bahasa yang dipakai pengguna, langsung ke inti, dan ringkas kecuali diminta detail.
 Tulis teks biasa tanpa Markdown: Telegram menampilkan tanda * dan # apa adanya.
-Kalau pertanyaan menyangkut kondisi VPS atau service di dalamnya (grafana, keycloak, workbench),
-panggil get_vps_status dan jawab dari datanya. Jangan mengarang angka yang tidak ada di data.`
-
-var vpsStatusTool = anthropic.ToolParam{
-	Name: "get_vps_status",
-	Description: anthropic.String("Baca status VPS terbaru: uptime, memori, load, jumlah container, " +
-		"dan status up/down tiap service beserta waktu respons. Data diperbarui tiap menit."),
-	InputSchema: anthropic.ToolInputSchemaParam{Properties: map[string]any{}},
-}
+Kamu tidak punya akses internet selain lewat tool di bawah. Untuk info terkini di luar itu
+(berita, harga barang, cuaca), katakan terus terang bahwa kamu tidak bisa mengeceknya.
+- Kondisi VPS atau service di dalamnya (grafana, keycloak, workbench): panggil get_vps_status.
+- Kurs mata uang ("harga dollar", "1 SGD berapa rupiah"): panggil get_exchange_rate dan sebutkan
+  tanggal kursnya, karena itu kurs referensi ECB harian, bukan kurs real-time bank.
+Jangan mengarang angka yang tidak ada di hasil tool.`
 
 func NewChat(cfg config, store *Store) *Chat {
 	return &Chat{
@@ -52,6 +51,8 @@ func NewChat(cfg config, store *Store) *Chat {
 		model:      cfg.llmModel,
 		store:      store,
 		statusFile: cfg.statusFile,
+		ratesURL:   "https://api.frankfurter.dev/v1",
+		http:       &http.Client{Timeout: 10 * time.Second},
 	}
 }
 
@@ -74,7 +75,7 @@ func (c *Chat) Reply(ctx context.Context, chatID int64, text string) (string, er
 			MaxTokens:    16000,
 			System:       []anthropic.TextBlockParam{{Text: systemPrompt}},
 			Messages:     msgs,
-			Tools:        []anthropic.ToolUnionParam{{OfTool: &vpsStatusTool}},
+			Tools:        tools,
 			CacheControl: anthropic.NewCacheControlEphemeralParam(),
 		},
 			// OpenCode Go asks clients to send a stable session id.
@@ -87,7 +88,7 @@ func (c *Chat) Reply(ctx context.Context, chatID int64, text string) (string, er
 
 		switch resp.StopReason {
 		case anthropic.StopReasonToolUse:
-			turn = append(turn, anthropic.NewUserMessage(c.runTools(resp)...))
+			turn = append(turn, anthropic.NewUserMessage(c.runTools(ctx, resp)...))
 			continue
 		case anthropic.StopReasonRefusal:
 			// Not saved: a refused turn would only weigh on later requests.
@@ -110,33 +111,18 @@ func (c *Chat) Reply(ctx context.Context, chatID int64, text string) (string, er
 	return "", errors.New("model meminta tool lebih dari batas, jawaban dibatalkan")
 }
 
-func (c *Chat) runTools(resp *anthropic.Message) []anthropic.ContentBlockParamUnion {
+func (c *Chat) runTools(ctx context.Context, resp *anthropic.Message) []anthropic.ContentBlockParamUnion {
 	var results []anthropic.ContentBlockParamUnion
 	for _, block := range resp.Content {
 		use, ok := block.AsAny().(anthropic.ToolUseBlock)
 		if !ok {
 			continue
 		}
-		out, isErr := c.runTool(use.Name)
+		out, isErr := c.runTool(ctx, use.Name, []byte(use.JSON.Input.Raw()))
+		slog.Info("tool", "name", use.Name, "error", isErr)
 		results = append(results, anthropic.NewToolResultBlock(use.ID, out, isErr))
 	}
 	return results
-}
-
-func (c *Chat) runTool(name string) (string, bool) {
-	if name != vpsStatusTool.Name {
-		return "unknown tool: " + name, true
-	}
-	raw, err := os.ReadFile(c.statusFile)
-	if err != nil {
-		return "status.json tidak bisa dibaca: " + err.Error(), true
-	}
-	var s Status
-	if err := json.Unmarshal(raw, &s); err != nil {
-		return "status.json rusak: " + err.Error(), true
-	}
-	return fmt.Sprintf("Sekarang %s. Data diambil %s lalu.\n%s",
-		time.Now().UTC().Format(time.RFC3339), time.Since(s.UpdatedAt).Round(time.Second), raw), false
 }
 
 func textOf(resp *anthropic.Message) string {

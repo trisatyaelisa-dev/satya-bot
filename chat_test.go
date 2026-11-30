@@ -206,4 +206,35 @@ func TestLiveOpenCode(t *testing.T) {
 	if !strings.Contains(answer, "48") {
 		t.Errorf("answer does not mention mem_used_pct 48 from testdata")
 	}
+
+	answer, err = chat.Reply(ctx, 1, "berapa harga dollar saat ini jika dirupiahkan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("answer: %s", answer)
+}
+
+func TestExchangeRateTool(t *testing.T) {
+	var gotQuery string
+	rates := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.RawQuery
+		io.WriteString(w, `{"amount":1.0,"base":"USD","date":"2026-11-27","rates":{"IDR":18378}}`)
+	}))
+	defer rates.Close()
+	c := &Chat{ratesURL: rates.URL, http: rates.Client()}
+	ctx := context.Background()
+
+	out, isErr := c.runTool(ctx, "get_exchange_rate", []byte(`{"from":"usd","to":" idr "}`))
+	if isErr || !strings.Contains(out, `"IDR":18378`) || !strings.Contains(out, "ECB") {
+		t.Fatalf("got %q, isErr=%v", out, isErr)
+	}
+	if gotQuery != "amount=1&from=USD&to=IDR" {
+		t.Errorf("query = %q", gotQuery)
+	}
+
+	for _, bad := range []string{`{"from":"USD","to":"IDR&x=1"}`, `{"from":"../","to":"IDR"}`, `not json`} {
+		if _, isErr := c.runTool(ctx, "get_exchange_rate", []byte(bad)); !isErr {
+			t.Errorf("input %s should be rejected", bad)
+		}
+	}
 }
