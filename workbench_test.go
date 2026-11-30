@@ -198,3 +198,24 @@ func TestTavilyCreditsAreCounted(t *testing.T) {
 		t.Fatalf("total=%v calls=%v err=%v; want 3.2 credits, 2 search, 1 extract (failed call not billed)", total, calls, err)
 	}
 }
+
+func TestDirectPluginToolNameIsRouted(t *testing.T) {
+	f, wb := startFakeWorkbench(t)
+	chat := newTestChat(t, &fakeLLM{})
+	chat.UseWorkbench(wb)
+	out, isErr := chat.runTool(context.Background(), "tavily_usage_not_listed", []byte(`{}`))
+	if !isErr || !strings.Contains(out, "unknown tool") {
+		t.Errorf("unlisted name: %q", out)
+	}
+	directWorkbenchTools["browser_read_text"] = true
+	defer delete(directWorkbenchTools, "browser_read_text")
+	out, isErr = chat.runTool(context.Background(), "browser_read_text", nil)
+	if isErr || !strings.Contains(out, "isi halaman") {
+		t.Fatalf("direct call not routed: %q %v", out, isErr)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.executed[len(f.executed)-1] != "browser_read_text" {
+		t.Errorf("executed = %v", f.executed)
+	}
+}

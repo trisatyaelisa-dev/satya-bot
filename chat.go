@@ -50,6 +50,20 @@ Cara menjawab:
   dengan beberapa kata kunci.
 - Untuk penjelasan konsep, cara kerja, menulis, menghitung, dan analisis, jawab dari pengetahuanmu
   dan cari di web hanya kalau perlu memastikan fakta.
+
+Mencari orang:
+- Tokoh publik (pejabat, artis, atlet, pendiri perusahaan besar, tokoh sejarah): jawab lengkap dari
+  sumber terpercaya: tanggal dan tempat lahir, pendidikan, karier, pasangan dan keluarga yang
+  diberitakan media. Kalau pengguna minta foto atau wajahnya, cari dengan tavily_search
+  include_images true lalu tampilkan 1-2 foto lewat send_photo, dengan sumbernya.
+- Orang biasa (bukan figur publik): sebutkan informasi profesional yang mereka publikasikan sendiri
+  (pekerjaan, perusahaan, pendidikan) dan sertakan URL profil publik yang muncul di hasil
+  pencarian (LinkedIn, situs pribadi, halaman tim kantor, Facebook, Instagram, atau aplikasi lain),
+  supaya pengguna bisa membukanya dan memastikan sendiri. Jangan mengirim foto mereka, dan jangan
+  mencari tanggal lahir, keluarga, alamat, atau nomor telepon. Kalau diminta, jelaskan singkat
+  bahwa itu tidak kamu lakukan untuk orang yang bukan figur publik, lalu tawarkan link profilnya.
+- Kalau ada beberapa orang dengan nama sama, sebutkan masing-masing dan katakan mana yang belum
+  bisa dipastikan.
 - Jangan menjelaskan daftar tool atau keterbatasanmu kepada pengguna kecuali ditanya. Jangan
   meminta maaf berulang-ulang.
 - Sesuaikan panjang jawaban dengan pertanyaannya: singkat untuk pertanyaan sederhana, lengkap dan
@@ -230,8 +244,16 @@ func (c *Chat) runTools(ctx context.Context, resp *anthropic.Message) []anthropi
 		input := []byte(use.JSON.Input.Raw())
 		out, isErr := c.runTool(ctx, use.Name, input)
 		slog.Info("tool", "name", use.Name, "error", isErr)
-		if use.Name == wbPrefix+"execute_tools" && !isErr {
-			c.recordTavilyCredits(ctx, input, out)
+		if !isErr {
+			switch {
+			case use.Name == wbPrefix+"execute_tools":
+				c.recordTavilyCredits(ctx, input, out)
+			case directWorkbenchTools[use.Name]:
+				wrapped, _ := json.Marshal(map[string]any{
+					"executions": []map[string]any{{"tool": use.Name, "args": json.RawMessage(nonEmpty(input))}},
+				})
+				c.recordTavilyCredits(ctx, wrapped, out)
+			}
 		}
 		results = append(results, anthropic.NewToolResultBlock(use.ID, out, isErr))
 	}

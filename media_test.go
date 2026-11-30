@@ -67,6 +67,10 @@ func fakeTelegram(t *testing.T, content []byte) *Telegram {
 			w.Write(content)
 		case "/botTEST/sendChatAction":
 			io.WriteString(w, `{"ok":true,"result":true}`)
+		case "/botTEST/sendPhoto":
+			body, _ := io.ReadAll(r.Body)
+			sentPhotos = append(sentPhotos, string(body))
+			io.WriteString(w, `{"ok":true,"result":{}}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -74,6 +78,8 @@ func fakeTelegram(t *testing.T, content []byte) *Telegram {
 	t.Cleanup(srv.Close)
 	return &Telegram{baseURL: srv.URL + "/botTEST", http: srv.Client()}
 }
+
+var sentPhotos []string
 
 func jsonInt(n int) string { b, _ := json.Marshal(n); return string(b) }
 
@@ -133,5 +139,27 @@ func TestResearchModeAsksForMoreEffort(t *testing.T) {
 	system, _ := json.Marshal(req["system"])
 	if effort != "high" || !strings.Contains(string(system), "MODE RISET") {
 		t.Fatalf("effort=%v, research prompt present=%v", effort, strings.Contains(string(system), "MODE RISET"))
+	}
+}
+
+func TestSendPhotoGoesOutBeforeTheAnswer(t *testing.T) {
+	sentPhotos = nil
+	llm := &fakeLLM{responses: []string{
+		message("tool_use", `[{"type":"tool_use","id":"tu_1","name":"send_photo","input":{"url":"https://example.com/a.jpg","caption":"Foto (sumber: example.com)"}},`+
+			`{"type":"tool_use","id":"tu_2","name":"send_photo","input":{"url":"file:///etc/passwd"}}]`),
+		message("end_turn", `[{"type":"text","text":"Ini fotonya."}]`),
+	}}
+	chat := newTestChat(t, llm)
+	tg := fakeTelegram(t, nil)
+	got := handle(context.Background(), tg, config{chatID: 7}, chat, &Message{Text: "/ask foto tokoh x"})
+	if got != "Ini fotonya." {
+		t.Fatalf("reply = %q", got)
+	}
+	if len(sentPhotos) != 1 || !strings.Contains(sentPhotos[0], "https://example.com/a.jpg") {
+		t.Fatalf("sent photos = %v; want only the https one", sentPhotos)
+	}
+	second, _ := json.Marshal(llm.requests[1]["messages"])
+	if !strings.Contains(string(second), "URL gambar tidak valid") {
+		t.Errorf("model was not told the file:// URL was rejected: %s", second)
 	}
 }

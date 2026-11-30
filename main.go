@@ -297,13 +297,14 @@ func handle(ctx context.Context, tg *Telegram, cfg config, chat *Chat, msg *Mess
 	}
 
 	stopTyping := keepTyping(ctx, tg, cfg.chatID)
-	answer, err := chat.ReplyBlocks(ctx, cfg.chatID, m, anthropic.NewTextBlock(rest))
+	box := &photoBox{}
+	answer, err := chat.ReplyBlocks(withPhotoBox(ctx, box), cfg.chatID, m, anthropic.NewTextBlock(rest))
 	stopTyping()
 	if err != nil {
 		slog.Error("chat", "err", err)
 		return "Gagal mendapat jawaban: " + err.Error()
 	}
-	return answer
+	return sendPhotos(ctx, tg, cfg.chatID, box, answer)
 }
 
 // maxMediaBytes caps photos and PDFs. They stay in the conversation and are
@@ -484,6 +485,25 @@ func tokens(n int64) string {
 		return fmt.Sprintf("%.1fk", float64(n)/1e3)
 	}
 	return fmt.Sprint(n)
+}
+
+// sendPhotos sends the answer's photos before the text reply. A photo
+// Telegram cannot fetch is noted in the reply instead of failing it.
+func sendPhotos(ctx context.Context, tg *Telegram, chatID int64, box *photoBox, answer string) string {
+	if tg == nil {
+		return answer
+	}
+	failed := 0
+	for _, p := range box.photos {
+		if err := tg.SendPhoto(ctx, chatID, p.URL, p.Caption); err != nil {
+			slog.Warn("sendPhoto", "url", p.URL, "err", err)
+			failed++
+		}
+	}
+	if failed > 0 {
+		answer += fmt.Sprintf("\n\n(%d foto gagal dimuat oleh Telegram)", failed)
+	}
+	return answer
 }
 
 func clip(s string, n int) string {

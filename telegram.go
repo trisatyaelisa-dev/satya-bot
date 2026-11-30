@@ -191,6 +191,15 @@ func (t *Telegram) Download(ctx context.Context, fileID string, maxBytes int64) 
 	return data, nil
 }
 
+// SendPhoto sends an image by URL; Telegram downloads it.
+func (t *Telegram) SendPhoto(ctx context.Context, chatID int64, photoURL, caption string) error {
+	return t.call(ctx, "sendPhoto", map[string]any{
+		"chat_id": chatID,
+		"photo":   photoURL,
+		"caption": caption,
+	}, nil)
+}
+
 func (t *Telegram) GetMe(ctx context.Context) (string, error) {
 	var me struct {
 		Username string `json:"username"`
