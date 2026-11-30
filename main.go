@@ -413,7 +413,7 @@ func usageReport(ctx context.Context, chat *Chat) string {
 		b.WriteString("- tidak terhubung\n")
 	}
 
-	b.WriteString("\nTanpa kuota: Telegram, kurs ECB (Frankfurter), Wikipedia")
+	b.WriteString("\nTanpa kuota: Telegram, kurs ECB (Frankfurter)")
 	return b.String()
 }
 

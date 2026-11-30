@@ -9,8 +9,8 @@ minute by `trisatya.dev/scripts/status.sh`) and sends:
 
 `/ask <question>` goes to Claude (`/riset <topic>` runs a slower research mode:
 effort high, up to 20 tool rounds, cross-checked sources and a confidence level) (`claude-haiku-5-5` through OpenCode Go's
-Anthropic Messages endpoint). Locally it has only `wikipedia_search` /
-`wikipedia_article`; VPS status, exchange rates, the calculator, forecasting and
+Anthropic Messages endpoint). It has no local tools left;
+VPS status, exchange rates, the calculator, forecasting and
 Tavily web search are workbench plugins (`vps_status_get`,
 `exchange_rate_latest`, `calculator_evaluate`, `calculator_forecast`,
 `tavily_search`, `tavily_extract`), reached through the MCP connection below.
