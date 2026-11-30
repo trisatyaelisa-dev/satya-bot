@@ -22,6 +22,7 @@ type Chat struct {
 	store      *Store
 	statusFile string
 	ratesURL   string // Frankfurter API base, overridden in tests
+	wikiURL    string // overrides https://<lang>.wikipedia.org in tests
 	http       *http.Client
 }
 
@@ -36,6 +37,8 @@ Tulis teks biasa tanpa Markdown: Telegram menampilkan tanda * dan # apa adanya.
 Kamu tidak punya akses internet selain lewat tool di bawah. Untuk info terkini di luar itu
 (berita, harga barang, cuaca), katakan terus terang bahwa kamu tidak bisa mengeceknya.
 - Kondisi VPS atau service di dalamnya (grafana, keycloak, workbench): panggil get_vps_status.
+- Fakta umum (tokoh, tempat, sejarah, istilah, sains) yang perlu dipastikan atau mungkin sudah berubah:
+  wikipedia_search lalu wikipedia_article, dan sebutkan bahwa sumbernya Wikipedia.
 - Kurs mata uang ("harga dollar", "1 SGD berapa rupiah"): panggil get_exchange_rate dan sebutkan
   tanggal kursnya, karena itu kurs referensi ECB harian, bukan kurs real-time bank.
 Jangan mengarang angka yang tidak ada di hasil tool.`
