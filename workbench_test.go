@@ -44,6 +44,7 @@ func (f *fakeWorkbench) handler() http.Handler {
 			effect := map[string]string{
 				"browser_read_text": "read", "browser_navigate": "write",
 				"browser_click": "write", "gmail_send_email": "destructive",
+				"tavily_usage": "read",
 			}[a.Tool]
 			if effect == "" {
 				return text(`{"error":"Tool not found"}`), nil
@@ -61,6 +62,10 @@ func (f *fakeWorkbench) handler() http.Handler {
 				f.executed = append(f.executed, e.Tool)
 			}
 			f.mu.Unlock()
+			if len(a.Executions) == 1 && a.Executions[0].Tool == "tavily_usage" {
+				return text(`{"results":[{"result":{"key":{"usage":15,"limit":1000,"remaining":985,"search_usage":10,"extract_usage":5},` +
+					`"account":{"current_plan":"Researcher","plan_usage":15,"plan_limit":1000,"plan_remaining":985}}}]}`), nil
+			}
 			return text(`{"results":[{"result":"isi halaman"}]}`), nil
 		})
 	srv.AddTool(&mcp.Tool{Name: "curl_session", Description: "Raw request", InputSchema: map[string]any{"type": "object"}},
@@ -160,5 +165,21 @@ func TestChatUsesWorkbenchTools(t *testing.T) {
 	tools, _ := json.Marshal(llm.requests[0]["tools"])
 	if !strings.Contains(string(tools), `"wb_execute_tools"`) {
 		t.Fatalf("workbench tools not offered: %s", tools)
+	}
+}
+
+func TestUsageReportShowsTavily(t *testing.T) {
+	_, wb := startFakeWorkbench(t)
+	chat := newTestChat(t, &fakeLLM{})
+	chat.UseWorkbench(wb)
+	report := usageReport(context.Background(), chat)
+	for _, want := range []string{
+		"kredit key: 15 / 1000 terpakai, sisa 985 (search 10, extract 5)",
+		"paket Researcher: 15 / 1000 terpakai, sisa 985",
+		"Workbench (WORKBENCH_API_KEY)\n- terhubung",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("missing %q in:\n%s", want, report)
+		}
 	}
 }

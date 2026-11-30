@@ -272,12 +272,12 @@ func (c *Chat) GoQuota(ctx context.Context) (string, error) {
 		return "", err
 	}
 	var b strings.Builder
-	b.WriteString("Kuota OpenCode Go terpakai:")
 	for _, m := range []struct {
 		label string
 		m     meter
 	}{{"5 jam", res.Usage.Rolling}, {"mingguan", res.Usage.Weekly}, {"bulanan", res.Usage.Monthly}} {
-		fmt.Fprintf(&b, "\n- %s: %.0f%%, reset %s", m.label, m.m.Percent, m.m.ResetsAt.In(wib).Format("2 Jan 15:04 WIB"))
+		fmt.Fprintf(&b, "- kuota %s: terpakai %.0f%%, sisa %.0f%%, reset %s\n", m.label, m.m.Percent,
+			max(0, 100-m.m.Percent), m.m.ResetsAt.In(wib).Format("2 Jan 15:04 WIB"))
 	}
 	return b.String(), nil
 }

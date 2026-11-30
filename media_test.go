@@ -51,7 +51,7 @@ func TestUsageIsRecorded(t *testing.T) {
 		t.Fatalf("usage = %+v, %v; want 2 requests, 20 in, 10 out", u, err)
 	}
 	report := usageReport(ctx, chat)
-	if !strings.Contains(report, "Hari ini: 2 request") {
+	if !strings.Contains(report, "token hari ini: 2 request") {
 		t.Fatalf("report: %q", report)
 	}
 }

@@ -10,6 +10,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -375,27 +376,97 @@ func handleMedia(ctx context.Context, tg *Telegram, cfg config, chat *Chat, msg 
 	return answer
 }
 
+// usageReport answers /usage: use, limit and what is left for each key the
+// bot depends on.
 func usageReport(ctx context.Context, chat *Chat) string {
 	nowWIB := time.Now().In(wib)
 	day := time.Date(nowWIB.Year(), nowWIB.Month(), nowWIB.Day(), 0, 0, 0, 0, wib)
 	month := time.Date(nowWIB.Year(), nowWIB.Month(), 1, 0, 0, 0, 0, wib)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Pemakaian %s\n", chat.model)
+
+	fmt.Fprintf(&b, "Claude (%s, OPENCODE_API_KEY)\n", chat.model)
+	if q, err := chat.GoQuota(ctx); err != nil {
+		fmt.Fprintf(&b, "- kuota OpenCode Go tidak bisa dibaca: %s\n", err)
+	} else if q != "" {
+		b.WriteString(q)
+	}
 	for _, p := range []struct {
 		label string
 		since time.Time
-	}{{"Hari ini", day}, {"Bulan ini", month}} {
+	}{{"hari ini", day}, {"bulan ini", month}} {
 		u, err := chat.store.UsageSince(ctx, p.since)
 		if err != nil {
-			return "Gagal membaca pemakaian: " + err.Error()
+			fmt.Fprintf(&b, "- token %s: gagal dibaca: %s\n", p.label, err)
+			continue
 		}
-		fmt.Fprintf(&b, "%s: %d request, input %s (cache %s), output %s\n", p.label, u.Requests,
+		fmt.Fprintf(&b, "- token %s: %d request, input %s (cache %s), output %s\n", p.label, u.Requests,
 			tokens(u.Input+u.CacheRead+u.CacheWrite), tokens(u.CacheRead), tokens(u.Output))
 	}
-	if q, err := chat.GoQuota(ctx); err != nil {
-		fmt.Fprintf(&b, "\nKuota OpenCode Go tidak bisa dibaca: %s", err)
-	} else if q != "" {
-		b.WriteString("\n" + q)
+
+	b.WriteString("\nTavily (key disimpan di workbench)\n")
+	b.WriteString(tavilyUsage(ctx, chat))
+
+	b.WriteString("\nWorkbench (WORKBENCH_API_KEY)\n")
+	if chat.wb != nil {
+		b.WriteString("- terhubung, tanpa kuota\n")
+	} else {
+		b.WriteString("- tidak terhubung\n")
+	}
+
+	b.WriteString("\nTanpa kuota: Telegram, kurs ECB (Frankfurter), Wikipedia")
+	return b.String()
+}
+
+// tavilyUsage asks workbench's tavily_usage tool for the key's credits.
+func tavilyUsage(ctx context.Context, chat *Chat) string {
+	if chat.wb == nil {
+		return "- tidak bisa dicek: workbench tidak terhubung\n"
+	}
+	out, isErr := chat.wb.Run(ctx, "wb_execute_tools", []byte(`{"executions":[{"tool":"tavily_usage"}]}`))
+	if isErr {
+		return "- gagal dibaca: " + clip(out, 200) + "\n"
+	}
+	var res struct {
+		Results []struct {
+			Error  string `json:"error"`
+			Result struct {
+				Key struct {
+					Usage        int  `json:"usage"`
+					Limit        *int `json:"limit"`
+					Remaining    *int `json:"remaining"`
+					SearchUsage  int  `json:"search_usage"`
+					ExtractUsage int  `json:"extract_usage"`
+				} `json:"key"`
+				Account struct {
+					CurrentPlan   string `json:"current_plan"`
+					PlanUsage     int    `json:"plan_usage"`
+					PlanLimit     *int   `json:"plan_limit"`
+					PlanRemaining *int   `json:"plan_remaining"`
+				} `json:"account"`
+			} `json:"result"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil || len(res.Results) == 0 {
+		return "- respons tidak dikenali: " + clip(out, 200) + "\n"
+	}
+	r := res.Results[0]
+	switch {
+	case r.Error == "NOT_CONNECTED":
+		return "- belum terhubung: isi API key Tavily di portal workbench\n"
+	case r.Error != "":
+		return "- gagal dibaca: " + clip(r.Error, 200) + "\n"
+	}
+	k, a := r.Result.Key, r.Result.Account
+	var b strings.Builder
+	if k.Limit != nil && k.Remaining != nil {
+		fmt.Fprintf(&b, "- kredit key: %d / %d terpakai, sisa %d (search %d, extract %d)\n",
+			k.Usage, *k.Limit, *k.Remaining, k.SearchUsage, k.ExtractUsage)
+	} else {
+		fmt.Fprintf(&b, "- kredit key: %d terpakai, tanpa batas per key (search %d, extract %d)\n",
+			k.Usage, k.SearchUsage, k.ExtractUsage)
+	}
+	if a.PlanLimit != nil && a.PlanRemaining != nil {
+		fmt.Fprintf(&b, "- paket %s: %d / %d terpakai, sisa %d\n", a.CurrentPlan, a.PlanUsage, *a.PlanLimit, *a.PlanRemaining)
 	}
 	return b.String()
 }
