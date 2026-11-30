@@ -15,8 +15,12 @@ Anthropic Messages endpoint) with tools: `get_vps_status`,
 set. Claude's own server-side web search is not used: OpenCode Go accepts the
 tool but does not run it. History is kept
 per chat in SQLite (`data/bot.db`); `/reset` starts a new conversation and
-only the current one is sent to the model. Without `OPENCODE_API_KEY` chat is
-off and the rest still works.
+only the current one is sent to the model; after `CONVERSATION_IDLE` (3h)
+without a question a new one starts on its own. Photos, images and PDFs (up to
+5 MB) go to Claude with the caption as the question. `/usage` shows token use
+per day and month (recorded per request in SQLite) and the OpenCode Go
+allowance meters. Without `OPENCODE_API_KEY` chat is off and the rest still
+works.
 
 Messages from any other chat are ignored and logged with their chat id.
 

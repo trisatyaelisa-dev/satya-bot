@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"os"
@@ -18,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/anthropics/anthropic-sdk-go/v2"
 )
 
 type config struct {
@@ -32,6 +35,8 @@ type config struct {
 	llmBaseURL string
 	llmModel   string
 	tavilyKey  string // empty: no web_search tool
+
+	conversationIdle time.Duration
 }
 
 func main() {
@@ -86,6 +91,8 @@ func loadConfig() (config, error) {
 		llmBaseURL:    envOr("LLM_BASE_URL", "https://opencode.ai/inference/go/anthropic"),
 		llmModel:      envOr("LLM_MODEL", "claude-haiku-5-5"),
 		tavilyKey:     os.Getenv("TAVILY_API_KEY"),
+
+		conversationIdle: 3 * time.Hour,
 	}
 	if cfg.token == "" {
 		return cfg, fmt.Errorf("TELEGRAM_BOT_TOKEN is empty")
@@ -96,8 +103,9 @@ func loadConfig() (config, error) {
 	}
 	cfg.chatID = id
 	for env, dst := range map[string]*time.Duration{
-		"CHECK_INTERVAL": &cfg.checkInterval,
-		"STALE_AFTER":    &cfg.staleAfter,
+		"CHECK_INTERVAL":    &cfg.checkInterval,
+		"STALE_AFTER":       &cfg.staleAfter,
+		"CONVERSATION_IDLE": &cfg.conversationIdle,
 	} {
 		if v := os.Getenv(env); v != "" {
 			if *dst, err = time.ParseDuration(v); err != nil {
@@ -193,7 +201,7 @@ func poll(ctx context.Context, tg *Telegram, cfg config, chat *Chat) {
 				slog.Warn("ignoring message from unknown chat", "chat_id", u.Message.Chat.ID)
 				continue
 			}
-			text := handle(ctx, tg, cfg, chat, u.Message.Text)
+			text := handle(ctx, tg, cfg, chat, u.Message)
 			if err := tg.SendLongMessage(ctx, cfg.chatID, text); err != nil {
 				slog.Error("send reply", "err", err)
 			}
@@ -205,19 +213,28 @@ const helpText = `Perintah:
 /ask <pertanyaan>  tanya Claude, misalnya: /ask berapa kurs dollar hari ini?
 /status            ringkasan status VPS
 /reset             mulai percakapan baru dengan Claude (riwayat lama tetap tersimpan)
-/help              daftar perintah ini`
+/usage             pemakaian token dan sisa kuota
+/help              daftar perintah ini
+
+Kirim foto atau PDF untuk dibaca Claude; tulis pertanyaannya di caption.
+Percakapan otomatis mulai baru kalau tidak ada /ask selama 3 jam.`
 
 // commands is the menu Telegram shows when the user types "/".
 var commands = []BotCommand{
 	{"ask", "Tanya Claude: /ask <pertanyaan>"},
 	{"status", "Ringkasan status VPS"},
 	{"reset", "Mulai percakapan baru dengan Claude"},
+	{"usage", "Pemakaian token dan sisa kuota"},
 	{"help", "Daftar perintah"},
 }
 
 // handle turns one incoming message into the reply text. Only /ask reaches
 // the model, so a stray message never spends quota.
-func handle(ctx context.Context, tg *Telegram, cfg config, chat *Chat, text string) string {
+func handle(ctx context.Context, tg *Telegram, cfg config, chat *Chat, msg *Message) string {
+	if len(msg.Photo) > 0 || msg.Document != nil {
+		return handleMedia(ctx, tg, cfg, chat, msg)
+	}
+	text := msg.Text
 	// In groups a command can arrive as "/status@satya_bot". Stickers and
 	// photos arrive with empty text.
 	first, rest, _ := strings.Cut(strings.TrimSpace(text), " ")
@@ -232,7 +249,7 @@ func handle(ctx context.Context, tg *Telegram, cfg config, chat *Chat, text stri
 		return Summary(s, time.Now())
 	case "/start", "/help":
 		return helpText
-	case "/ask", "/reset":
+	case "/ask", "/reset", "/usage":
 		// handled below, both need the chat
 	case "":
 		return "Saya hanya bisa membaca pesan teks."
@@ -242,6 +259,9 @@ func handle(ctx context.Context, tg *Telegram, cfg config, chat *Chat, text stri
 
 	if chat == nil {
 		return "Chat belum aktif: OPENCODE_API_KEY belum diisi.\n\n" + helpText
+	}
+	if cmd == "/usage" {
+		return usageReport(ctx, chat)
 	}
 	if cmd == "/reset" {
 		if _, err := chat.store.Reset(ctx, cfg.chatID); err != nil {
@@ -262,6 +282,111 @@ func handle(ctx context.Context, tg *Telegram, cfg config, chat *Chat, text stri
 		return "Gagal mendapat jawaban: " + err.Error()
 	}
 	return answer
+}
+
+// maxMediaBytes caps photos and PDFs. They stay in the conversation and are
+// sent again with every follow-up question, so big files cost quota each time.
+const maxMediaBytes = 5 << 20
+
+// handleMedia sends a photo or a PDF to Claude with its caption as the
+// question. Sending a file is deliberate, so it needs no /ask.
+func handleMedia(ctx context.Context, tg *Telegram, cfg config, chat *Chat, msg *Message) string {
+	if chat == nil {
+		return "Chat belum aktif: OPENCODE_API_KEY belum diisi."
+	}
+	question := strings.TrimSpace(msg.Caption)
+	if c, rest, ok := strings.Cut(question, " "); ok && strings.HasPrefix(c, "/ask") {
+		question = strings.TrimSpace(rest)
+	} else if strings.HasPrefix(question, "/ask") {
+		question = ""
+	}
+
+	var fileID, mediaType string
+	switch {
+	case len(msg.Photo) > 0:
+		// Telegram sends several sizes; the last is the largest. Telegram
+		// re-encodes photos as JPEG.
+		fileID, mediaType = msg.Photo[len(msg.Photo)-1].FileID, "image/jpeg"
+		if question == "" {
+			question = "Jelaskan gambar ini."
+		}
+	case msg.Document.MimeType == "application/pdf":
+		fileID, mediaType = msg.Document.FileID, "application/pdf"
+		if question == "" {
+			question = "Ringkas dokumen ini."
+		}
+	case strings.HasPrefix(msg.Document.MimeType, "image/"):
+		switch msg.Document.MimeType {
+		case "image/jpeg", "image/png", "image/gif", "image/webp":
+			fileID, mediaType = msg.Document.FileID, msg.Document.MimeType
+		default:
+			return "Format gambar " + msg.Document.MimeType + " belum didukung. Kirim JPEG, PNG, GIF, atau WebP."
+		}
+		if question == "" {
+			question = "Jelaskan gambar ini."
+		}
+	default:
+		return "Saya bisa membaca foto, gambar (JPEG/PNG/GIF/WebP), dan PDF. File " + msg.Document.MimeType + " belum didukung."
+	}
+	if msg.Document != nil && msg.Document.FileSize > maxMediaBytes {
+		return fmt.Sprintf("File terlalu besar (%.1f MB). Batasnya %d MB.", float64(msg.Document.FileSize)/(1<<20), maxMediaBytes>>20)
+	}
+
+	stopTyping := keepTyping(ctx, tg, cfg.chatID)
+	defer stopTyping()
+	data, err := tg.Download(ctx, fileID, maxMediaBytes)
+	if err != nil {
+		slog.Error("download media", "err", err)
+		return "Gagal mengunduh file: " + err.Error()
+	}
+	b64 := base64.StdEncoding.EncodeToString(data)
+	var block anthropic.ContentBlockParamUnion
+	if mediaType == "application/pdf" {
+		block = anthropic.NewDocumentBlock(anthropic.Base64PDFSourceParam{Data: b64})
+	} else {
+		block = anthropic.NewImageBlockBase64(mediaType, b64)
+	}
+	answer, err := chat.ReplyBlocks(ctx, cfg.chatID, block, anthropic.NewTextBlock(question))
+	if err != nil {
+		slog.Error("chat media", "err", err)
+		return "Gagal mendapat jawaban: " + err.Error()
+	}
+	return answer
+}
+
+func usageReport(ctx context.Context, chat *Chat) string {
+	nowWIB := time.Now().In(wib)
+	day := time.Date(nowWIB.Year(), nowWIB.Month(), nowWIB.Day(), 0, 0, 0, 0, wib)
+	month := time.Date(nowWIB.Year(), nowWIB.Month(), 1, 0, 0, 0, 0, wib)
+	var b strings.Builder
+	fmt.Fprintf(&b, "Pemakaian %s\n", chat.model)
+	for _, p := range []struct {
+		label string
+		since time.Time
+	}{{"Hari ini", day}, {"Bulan ini", month}} {
+		u, err := chat.store.UsageSince(ctx, p.since)
+		if err != nil {
+			return "Gagal membaca pemakaian: " + err.Error()
+		}
+		fmt.Fprintf(&b, "%s: %d request, input %s (cache %s), output %s\n", p.label, u.Requests,
+			tokens(u.Input+u.CacheRead+u.CacheWrite), tokens(u.CacheRead), tokens(u.Output))
+	}
+	if q, err := chat.GoQuota(ctx); err != nil {
+		fmt.Fprintf(&b, "\nKuota OpenCode Go tidak bisa dibaca: %s", err)
+	} else if q != "" {
+		b.WriteString("\n" + q)
+	}
+	return b.String()
+}
+
+func tokens(n int64) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1e6)
+	case n >= 1000:
+		return fmt.Sprintf("%.1fk", float64(n)/1e3)
+	}
+	return fmt.Sprint(n)
 }
 
 func clip(s string, n int) string {

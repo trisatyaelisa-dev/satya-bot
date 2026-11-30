@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -11,7 +12,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf16"
+
+	"github.com/anthropics/anthropic-sdk-go/v2"
 )
 
 // fakeLLM answers /v1/messages with the queued responses in order and records
@@ -144,7 +148,7 @@ func TestFailedRequestSavesNothing(t *testing.T) {
 	if _, err := chat.Reply(ctx, 42, "vps?"); err == nil {
 		t.Fatal("expected an error")
 	}
-	_, history, err := chat.store.Conversation(ctx, 42)
+	_, history, err := chat.store.Conversation(ctx, 42, 0)
 	if err != nil || len(history) != 0 {
 		t.Fatalf("history after failure = %d messages, %v; want 0", len(history), err)
 	}
@@ -201,7 +205,7 @@ func TestLiveOpenCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("answer: %s", answer)
-	_, history, _ := chat.store.Conversation(ctx, 1)
+	_, history, _ := chat.store.Conversation(ctx, 1, 0)
 	t.Logf("saved %d messages (4 means the tool was used)", len(history))
 	if !strings.Contains(answer, "48") {
 		t.Errorf("answer does not mention mem_used_pct 48 from testdata")
@@ -228,6 +232,27 @@ func TestLiveOpenCode(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Logf("Q: %s\nanswer: %s", q, answer)
+	}
+
+	if path := os.Getenv("LIVE_IMAGE"); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer, err = chat.ReplyBlocks(ctx, 1,
+			anthropic.NewImageBlockBase64("image/jpeg", base64.StdEncoding.EncodeToString(data)),
+			anthropic.NewTextBlock("Apa isi gambar ini? Dua kalimat."))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("image answer: %s", answer)
+	}
+	u, _ := chat.store.UsageSince(ctx, time.Now().Add(-time.Hour))
+	t.Logf("usage: %+v", u)
+	if q, err := chat.GoQuota(ctx); err == nil {
+		t.Logf("%s", q)
+	} else {
+		t.Errorf("GoQuota: %v", err)
 	}
 }
 

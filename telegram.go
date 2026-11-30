@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -36,8 +37,24 @@ type Update struct {
 }
 
 type Message struct {
-	Chat TgChat `json:"chat"`
-	Text string `json:"text"`
+	Chat     TgChat      `json:"chat"`
+	Text     string      `json:"text"`
+	Caption  string      `json:"caption"`
+	Photo    []PhotoSize `json:"photo"`
+	Document *Document   `json:"document"`
+}
+
+type PhotoSize struct {
+	FileID   string `json:"file_id"`
+	FileSize int64  `json:"file_size"`
+	Width    int    `json:"width"`
+}
+
+type Document struct {
+	FileID   string `json:"file_id"`
+	FileName string `json:"file_name"`
+	MimeType string `json:"mime_type"`
+	FileSize int64  `json:"file_size"`
 }
 
 type TgChat struct {
@@ -136,6 +153,42 @@ type BotCommand struct {
 // SetMyCommands sets the command menu Telegram clients show for this bot.
 func (t *Telegram) SetMyCommands(ctx context.Context, cmds []BotCommand) error {
 	return t.call(ctx, "setMyCommands", map[string]any{"commands": cmds}, nil)
+}
+
+// Download fetches a file the user sent, via getFile and the file URL
+// https://api.telegram.org/file/bot<token>/<file_path>.
+func (t *Telegram) Download(ctx context.Context, fileID string, maxBytes int64) ([]byte, error) {
+	var f struct {
+		FilePath string `json:"file_path"`
+		FileSize int64  `json:"file_size"`
+	}
+	if err := t.call(ctx, "getFile", map[string]any{"file_id": fileID}, &f); err != nil {
+		return nil, err
+	}
+	if f.FileSize > maxBytes {
+		return nil, fmt.Errorf("file %d bytes, limit %d", f.FileSize, maxBytes)
+	}
+	fileURL := strings.Replace(t.baseURL, "/bot", "/file/bot", 1) + "/" + f.FilePath
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
+	if err != nil {
+		return nil, stripURL(err)
+	}
+	resp, err := t.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("download: %w", stripURL(err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("download: HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("download: %w", err)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("file over %d bytes", maxBytes)
+	}
+	return data, nil
 }
 
 func (t *Telegram) GetMe(ctx context.Context) (string, error) {

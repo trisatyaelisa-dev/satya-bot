@@ -37,6 +37,17 @@ CREATE TABLE IF NOT EXISTS messages (
 	created_at      TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_conversation ON messages (conversation_id, id);
+
+CREATE TABLE IF NOT EXISTS usage (
+	id            INTEGER PRIMARY KEY,
+	created_at    TEXT    NOT NULL,
+	model         TEXT    NOT NULL,
+	input_tokens  INTEGER NOT NULL,
+	output_tokens INTEGER NOT NULL,
+	cache_read    INTEGER NOT NULL,
+	cache_write   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS usage_created ON usage (created_at);
 `
 
 func OpenStore(path string) (*Store, error) {
@@ -56,13 +67,22 @@ func OpenStore(path string) (*Store, error) {
 func (s *Store) Close() error { return s.db.Close() }
 
 // Conversation returns the chat's current conversation and its messages,
-// creating the conversation on first use.
-func (s *Store) Conversation(ctx context.Context, chatID int64) (int64, []anthropic.MessageParam, error) {
+// creating the conversation on first use. When the last message is older than
+// idle (and idle > 0), it starts a new conversation instead, so a question the
+// next day does not drag yesterday's whole chat along.
+func (s *Store) Conversation(ctx context.Context, chatID int64, idle time.Duration) (int64, []anthropic.MessageParam, error) {
 	var convID int64
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id FROM conversations WHERE chat_id = ? ORDER BY id DESC LIMIT 1`, chatID).Scan(&convID)
-	if err == sql.ErrNoRows {
+	var last sql.NullString
+	err := s.db.QueryRowContext(ctx, `
+		SELECT c.id, (SELECT max(m.created_at) FROM messages m WHERE m.conversation_id = c.id)
+		FROM conversations c WHERE c.chat_id = ? ORDER BY c.id DESC LIMIT 1`, chatID).Scan(&convID, &last)
+	switch {
+	case err == sql.ErrNoRows:
 		convID, err = s.Reset(ctx, chatID)
+	case err == nil && idle > 0 && last.Valid:
+		if t, perr := time.Parse(time.RFC3339, last.String); perr == nil && time.Since(t) > idle {
+			convID, err = s.Reset(ctx, chatID)
+		}
 	}
 	if err != nil {
 		return 0, nil, err
@@ -124,6 +144,28 @@ func (s *Store) AppendTurn(ctx context.Context, convID int64, msgs []anthropic.M
 		}
 	}
 	return tx.Commit()
+}
+
+// Usage is a sum of token counts over some period.
+type Usage struct {
+	Requests, Input, Output, CacheRead, CacheWrite int64
+}
+
+func (s *Store) AddUsage(ctx context.Context, model string, in, out, cacheRead, cacheWrite int64) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO usage (created_at, model, input_tokens, output_tokens, cache_read, cache_write) VALUES (?, ?, ?, ?, ?, ?)`,
+		now(), model, in, out, cacheRead, cacheWrite)
+	return err
+}
+
+func (s *Store) UsageSince(ctx context.Context, since time.Time) (Usage, error) {
+	var u Usage
+	err := s.db.QueryRowContext(ctx, `
+		SELECT count(*), coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),
+		       coalesce(sum(cache_read),0), coalesce(sum(cache_write),0)
+		FROM usage WHERE created_at >= ?`, since.UTC().Format(time.RFC3339)).
+		Scan(&u.Requests, &u.Input, &u.Output, &u.CacheRead, &u.CacheWrite)
+	return u, err
 }
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }

@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -27,6 +29,9 @@ type Chat struct {
 	tavilyKey  string // empty: web_search is not offered to the model
 	tools      []anthropic.ToolUnionParam
 	system     string
+	idle       time.Duration // start a new conversation after this much silence
+	baseURL    string
+	key        string
 	http       *http.Client
 }
 
@@ -87,6 +92,9 @@ func NewChat(cfg config, store *Store) *Chat {
 		ratesURL:   "https://api.frankfurter.dev/v1",
 		tavilyURL:  "https://api.tavily.com",
 		tavilyKey:  cfg.tavilyKey,
+		idle:       cfg.conversationIdle,
+		baseURL:    cfg.llmBaseURL,
+		key:        cfg.llmKey,
 		http:       &http.Client{Timeout: 20 * time.Second},
 	}
 	c.tools, c.system = baseTools, systemPrompt+promptNoWebSearch
@@ -101,12 +109,18 @@ func NewChat(cfg config, store *Store) *Chat {
 // asks for (up to maxToolRounds), and the final answer. The exchange is saved
 // only when it completes.
 func (c *Chat) Reply(ctx context.Context, chatID int64, text string) (string, error) {
-	convID, history, err := c.store.Conversation(ctx, chatID)
+	return c.ReplyBlocks(ctx, chatID, anthropic.NewTextBlock(text))
+}
+
+// ReplyBlocks is Reply for a user message with more than text, such as an
+// image or a PDF followed by the question.
+func (c *Chat) ReplyBlocks(ctx context.Context, chatID int64, blocks ...anthropic.ContentBlockParamUnion) (string, error) {
+	convID, history, err := c.store.Conversation(ctx, chatID, c.idle)
 	if err != nil {
 		return "", fmt.Errorf("load history: %w", err)
 	}
 
-	turn := []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(text))}
+	turn := []anthropic.MessageParam{anthropic.NewUserMessage(blocks...)}
 	for range maxToolRounds {
 		msgs := make([]anthropic.MessageParam, 0, len(history)+len(turn))
 		msgs = append(append(msgs, history...), turn...)
@@ -125,6 +139,11 @@ func (c *Chat) Reply(ctx context.Context, chatID int64, text string) (string, er
 		)
 		if err != nil {
 			return "", err
+		}
+		u := resp.Usage
+		if err := c.store.AddUsage(ctx, c.model, u.InputTokens, u.OutputTokens,
+			u.CacheReadInputTokens, u.CacheCreationInputTokens); err != nil {
+			slog.Warn("record usage", "err", err)
 		}
 		turn = append(turn, resp.ToParam())
 
@@ -175,4 +194,47 @@ func textOf(resp *anthropic.Message) string {
 		}
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// GoQuota reports the OpenCode Go allowance meters. It returns "" when the
+// model is not served through OpenCode Go.
+func (c *Chat) GoQuota(ctx context.Context) (string, error) {
+	if !strings.Contains(c.baseURL, "/inference/go/") {
+		return "", nil
+	}
+	usageURL := strings.TrimSuffix(c.baseURL[:strings.Index(c.baseURL, "/inference/go/")+len("/inference/go")], "/") + "/v1/usage"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, usageURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.key)
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", stripURL(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	type meter struct {
+		Status   string    `json:"status"`
+		Percent  float64   `json:"percent"`
+		ResetsAt time.Time `json:"resetsAt"`
+	}
+	var res struct {
+		Usage struct{ Rolling, Weekly, Monthly meter } `json:"usage"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&res); err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString("Kuota OpenCode Go terpakai:")
+	for _, m := range []struct {
+		label string
+		m     meter
+	}{{"5 jam", res.Usage.Rolling}, {"mingguan", res.Usage.Weekly}, {"bulanan", res.Usage.Monthly}} {
+		fmt.Fprintf(&b, "\n- %s: %.0f%%, reset %s", m.label, m.m.Percent, m.m.ResetsAt.In(wib).Format("2 Jan 15:04 WIB"))
+	}
+	return b.String(), nil
 }

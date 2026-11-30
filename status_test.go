@@ -87,12 +87,12 @@ func TestHandleCommands(t *testing.T) {
 		"/unknown x": "Untuk bertanya ke Claude, awali dengan /ask, misalnya:\n/ask /unknown x\n\n" + helpText,
 	}
 	for text, want := range cases {
-		if got := handle(ctx, nil, cfg, nil, text); got != want {
+		if got := handle(ctx, nil, cfg, nil, &Message{Text: text}); got != want {
 			t.Errorf("handle(%q) = %q, want %q", text, got, want)
 		}
 	}
 	for _, text := range []string{"/status", "/status@satya_bot", " /status now"} {
-		if got := handle(ctx, nil, cfg, nil, text); !strings.Contains(got, "UP   grafana 1ms") {
+		if got := handle(ctx, nil, cfg, nil, &Message{Text: text}); !strings.Contains(got, "UP   grafana 1ms") {
 			t.Errorf("handle(%q) = %q", text, got)
 		}
 	}
@@ -101,7 +101,7 @@ func TestHandleCommands(t *testing.T) {
 func TestHandleAskNeedsQuestion(t *testing.T) {
 	chat := newTestChat(t, &fakeLLM{})
 	for _, text := range []string{"/ask", "/ask   ", "/ask@SattyaBot"} {
-		got := handle(context.Background(), nil, config{}, chat, text)
+		got := handle(context.Background(), nil, config{}, chat, &Message{Text: text})
 		if !strings.HasPrefix(got, "Tulis pertanyaannya setelah /ask") {
 			t.Errorf("handle(%q) = %q", text, got)
 		}
@@ -111,7 +111,7 @@ func TestHandleAskNeedsQuestion(t *testing.T) {
 func TestHandleAskSendsOnlyTheQuestion(t *testing.T) {
 	llm := &fakeLLM{responses: []string{message("end_turn", `[{"type":"text","text":"ok"}]`)}}
 	chat := newTestChat(t, llm)
-	if got := handle(context.Background(), nil, config{chatID: 7}, chat, "/ask@SattyaBot  halo dunia "); got != "ok" {
+	if got := handle(context.Background(), nil, config{chatID: 7}, chat, &Message{Text: "/ask@SattyaBot  halo dunia "}); got != "ok" {
 		t.Fatalf("reply = %q", got)
 	}
 	msgs, _ := json.Marshal(llm.requests[0]["messages"])
