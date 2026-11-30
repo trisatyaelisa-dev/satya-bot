@@ -7,8 +7,10 @@ minute by `trisatya.dev/scripts/status.sh`) and sends:
 - `WARN ...` when status.json is missing or older than `STALE_AFTER`
 - a summary on `/status`
 
-`/ask <question>` goes to Claude (`claude-haiku-5-5` through OpenCode Go's
-Anthropic Messages endpoint) with tools: `get_vps_status`,
+`/ask <question>` goes to Claude (`/riset <topic>` runs a slower research mode:
+effort high, up to 20 tool rounds, cross-checked sources and a confidence level) (`claude-haiku-5-5` through OpenCode Go's
+Anthropic Messages endpoint) with tools: `calculate` (exact arithmetic),
+`forecast` (linear trend, CAGR, ~80% prediction range), `get_vps_status`,
 `get_exchange_rate` (ECB daily reference rates via api.frankfurter.dev), 
 `wikipedia_search` / `wikipedia_article` (id or en Wikipedia, plain text), and
 `web_search` + `web_fetch` (Tavily search and extract) when `TAVILY_API_KEY` is

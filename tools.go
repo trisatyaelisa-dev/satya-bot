@@ -22,6 +22,8 @@ import (
 // takes a URL, so the model cannot be steered into requests against services
 // on the VPS (grafana, keycloak on 127.0.0.1).
 var baseTools = []anthropic.ToolUnionParam{
+	calculateTool,
+	forecastTool,
 	{OfTool: &anthropic.ToolParam{
 		Name: "get_vps_status",
 		Description: anthropic.String("Baca status VPS terbaru: uptime, memori, load, jumlah container, " +
@@ -82,6 +84,10 @@ func (c *Chat) runTool(ctx context.Context, name string, input []byte) (string, 
 		return c.vpsStatus()
 	case "get_exchange_rate":
 		return c.exchangeRate(ctx, input)
+	case "calculate":
+		return runCalculate(input)
+	case "forecast":
+		return runForecast(input)
 	case "wikipedia_search":
 		return c.wikipediaSearch(ctx, input)
 	case "wikipedia_article":
@@ -270,6 +276,9 @@ var webSearchTool = anthropic.ToolUnionParam{OfTool: &anthropic.ToolParam{
 				"description": "Default general"},
 			"time_range": map[string]any{"type": "string", "enum": []string{"day", "week", "month", "year"},
 				"description": "Batasi ke hasil terbaru, opsional"},
+			"depth": map[string]any{"type": "string", "enum": []string{"basic", "advanced"},
+				"description": "advanced: cuplikan lebih banyak dan relevan per sumber, 2 kredit. Default basic (1 kredit)"},
+			"max_results": map[string]any{"type": "integer", "description": "1-10, default 5"},
 		},
 		Required: []string{"query"},
 	},
@@ -277,9 +286,11 @@ var webSearchTool = anthropic.ToolUnionParam{OfTool: &anthropic.ToolParam{
 
 func (c *Chat) webSearch(ctx context.Context, input []byte) (string, bool) {
 	var in struct {
-		Query     string `json:"query"`
-		Topic     string `json:"topic"`
-		TimeRange string `json:"time_range"`
+		Query      string `json:"query"`
+		Topic      string `json:"topic"`
+		TimeRange  string `json:"time_range"`
+		Depth      string `json:"depth"`
+		MaxResults int    `json:"max_results"`
 	}
 	if err := json.Unmarshal(input, &in); err != nil || strings.TrimSpace(in.Query) == "" {
 		return "input tidak valid: query wajib diisi", true
@@ -288,11 +299,18 @@ func (c *Chat) webSearch(ctx context.Context, input []byte) (string, bool) {
 		"query":                  in.Query,
 		"search_depth":           "basic",
 		"max_results":            5,
+		"include_answer":         false,
 		"include_published_date": true,
 	}
 	switch in.Topic {
 	case "news", "finance":
 		body["topic"] = in.Topic
+	}
+	if in.Depth == "advanced" {
+		body["search_depth"] = "advanced"
+	}
+	if in.MaxResults >= 1 && in.MaxResults <= 10 {
+		body["max_results"] = in.MaxResults
 	}
 	switch in.TimeRange {
 	case "day", "week", "month", "year":

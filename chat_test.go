@@ -239,7 +239,7 @@ func TestLiveOpenCode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		answer, err = chat.ReplyBlocks(ctx, 1,
+		answer, err = chat.ReplyBlocks(ctx, 1, normal,
 			anthropic.NewImageBlockBase64("image/jpeg", base64.StdEncoding.EncodeToString(data)),
 			anthropic.NewTextBlock("Apa isi gambar ini? Dua kalimat."))
 		if err != nil {

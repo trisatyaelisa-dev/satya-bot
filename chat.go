@@ -62,7 +62,28 @@ Cara menjawab:
 Tool:
 - get_vps_status: kondisi VPS trisatya.dev dan service-nya (grafana, keycloak, workbench, dan satya-bot sendiri).
 - get_exchange_rate: kurs referensi ECB harian. Sebutkan tanggal kursnya; ini bukan kurs jual/beli bank.
-- wikipedia_search lalu wikipedia_article: fakta umum yang perlu dipastikan.`
+- wikipedia_search lalu wikipedia_article: fakta umum yang perlu dipastikan.
+- calculate: semua hitungan angka. Jangan menghitung di kepala; hasil calculate yang kamu laporkan.
+- forecast: prediksi dari deret angka nyata. Prediksi selalu berupa rentang dengan asumsinya,
+  bukan satu angka pasti, dan sebutkan seberapa kuat trennya (R²).
+
+Akurasi:
+- Bedakan fakta dari tool, pengetahuanmu sendiri, dan dugaan. Tandai dugaan sebagai dugaan.
+- Angka penting (harga, jumlah, tanggal) cocokkan dari dua sumber kalau bisa. Kalau sumber
+  berbeda, sebutkan keduanya, jangan pilih salah satu diam-diam.`
+
+// researchPrompt is added for /riset: a slower, more thorough mode.
+const researchPrompt = `
+
+MODE RISET. Pengguna minta jawaban yang teliti. Langkahmu:
+1. Pecah pertanyaan menjadi beberapa sub-pertanyaan.
+2. Cari tiap sub-pertanyaan dari sudut berbeda (kata kunci berbeda, bahasa Indonesia dan Inggris).
+   Pakai web_search dengan depth advanced kalau tersedia, lalu buka 2-4 sumber terbaik dengan
+   web_fetch. Tanpa web_search, pakai Wikipedia dan pengetahuanmu.
+3. Cocokkan antar sumber. Catat yang sepakat, yang bertentangan, dan tanggal datanya.
+4. Hitung dengan calculate; proyeksi dengan forecast kalau ada deret angka.
+5. Jawab dengan: kesimpulan di awal, rincian per poin, tingkat keyakinan (tinggi/sedang/rendah)
+   beserta alasannya, dan daftar sumber (nama situs + URL).`
 
 const promptWebSearch = `
 - web_search: info terkini, harga, berita, perbandingan produk, apa pun yang tidak ada di
@@ -109,19 +130,31 @@ func NewChat(cfg config, store *Store) *Chat {
 // asks for (up to maxToolRounds), and the final answer. The exchange is saved
 // only when it completes.
 func (c *Chat) Reply(ctx context.Context, chatID int64, text string) (string, error) {
-	return c.ReplyBlocks(ctx, chatID, anthropic.NewTextBlock(text))
+	return c.ReplyBlocks(ctx, chatID, normal, anthropic.NewTextBlock(text))
 }
+
+// mode is how hard the model works on one question.
+type mode struct {
+	effort anthropic.OutputConfigEffort
+	rounds int
+	prompt string
+}
+
+var (
+	normal   = mode{effort: anthropic.OutputConfigEffortMedium, rounds: maxToolRounds}
+	research = mode{effort: anthropic.OutputConfigEffortHigh, rounds: 20, prompt: researchPrompt}
+)
 
 // ReplyBlocks is Reply for a user message with more than text, such as an
 // image or a PDF followed by the question.
-func (c *Chat) ReplyBlocks(ctx context.Context, chatID int64, blocks ...anthropic.ContentBlockParamUnion) (string, error) {
+func (c *Chat) ReplyBlocks(ctx context.Context, chatID int64, m mode, blocks ...anthropic.ContentBlockParamUnion) (string, error) {
 	convID, history, err := c.store.Conversation(ctx, chatID, c.idle)
 	if err != nil {
 		return "", fmt.Errorf("load history: %w", err)
 	}
 
 	turn := []anthropic.MessageParam{anthropic.NewUserMessage(blocks...)}
-	for range maxToolRounds {
+	for range m.rounds {
 		msgs := make([]anthropic.MessageParam, 0, len(history)+len(turn))
 		msgs = append(append(msgs, history...), turn...)
 
@@ -129,7 +162,8 @@ func (c *Chat) ReplyBlocks(ctx context.Context, chatID int64, blocks ...anthropi
 			Model:     c.model,
 			MaxTokens: 16000,
 			// The date line changes once a day, so the prompt cache resets daily at most.
-			System:       []anthropic.TextBlockParam{{Text: c.system + "\n\nTanggal hari ini: " + time.Now().In(wib).Format("Monday, 2 January 2006") + " (WIB)."}},
+			System:       []anthropic.TextBlockParam{{Text: c.system + m.prompt + "\n\nTanggal hari ini: " + time.Now().In(wib).Format("Monday, 2 January 2006") + " (WIB)."}},
+			OutputConfig: anthropic.OutputConfigParam{Effort: m.effort},
 			Messages:     msgs,
 			Tools:        c.tools,
 			CacheControl: anthropic.NewCacheControlEphemeralParam(),
@@ -157,7 +191,9 @@ func (c *Chat) ReplyBlocks(ctx context.Context, chatID int64, blocks ...anthropi
 				resp.StopDetails.Category), nil
 		}
 
-		answer := textOf(resp)
+		// Telegram shows Markdown markers literally; the model sometimes adds
+		// **bold** despite the prompt.
+		answer := strings.ReplaceAll(textOf(resp), "**", "")
 		if resp.StopReason == anthropic.StopReasonMaxTokens {
 			answer += "\n\n[jawaban terpotong: batas panjang tercapai]"
 		}

@@ -211,6 +211,7 @@ func poll(ctx context.Context, tg *Telegram, cfg config, chat *Chat) {
 
 const helpText = `Perintah:
 /ask <pertanyaan>  tanya Claude, misalnya: /ask berapa kurs dollar hari ini?
+/riset <topik>     riset teliti: banyak sumber, dicocokkan, dengan tingkat keyakinan (lebih lambat, lebih banyak kuota)
 /status            ringkasan status VPS
 /reset             mulai percakapan baru dengan Claude (riwayat lama tetap tersimpan)
 /usage             pemakaian token dan sisa kuota
@@ -222,6 +223,7 @@ Percakapan otomatis mulai baru kalau tidak ada /ask selama 3 jam.`
 // commands is the menu Telegram shows when the user types "/".
 var commands = []BotCommand{
 	{"ask", "Tanya Claude: /ask <pertanyaan>"},
+	{"riset", "Riset teliti dari banyak sumber: /riset <topik>"},
 	{"status", "Ringkasan status VPS"},
 	{"reset", "Mulai percakapan baru dengan Claude"},
 	{"usage", "Pemakaian token dan sisa kuota"},
@@ -249,7 +251,7 @@ func handle(ctx context.Context, tg *Telegram, cfg config, chat *Chat, msg *Mess
 		return Summary(s, time.Now())
 	case "/start", "/help":
 		return helpText
-	case "/ask", "/reset", "/usage":
+	case "/ask", "/riset", "/reset", "/usage":
 		// handled below, both need the chat
 	case "":
 		return "Saya hanya bisa membaca pesan teks."
@@ -271,11 +273,15 @@ func handle(ctx context.Context, tg *Telegram, cfg config, chat *Chat, msg *Mess
 		return "Percakapan baru dimulai."
 	}
 	if rest == "" {
-		return "Tulis pertanyaannya setelah /ask, misalnya: /ask siapa penemu telepon?"
+		return "Tulis pertanyaannya setelah " + cmd + ", misalnya: " + cmd + " siapa penemu telepon?"
+	}
+	m := normal
+	if cmd == "/riset" {
+		m = research
 	}
 
 	stopTyping := keepTyping(ctx, tg, cfg.chatID)
-	answer, err := chat.Reply(ctx, cfg.chatID, rest)
+	answer, err := chat.ReplyBlocks(ctx, cfg.chatID, m, anthropic.NewTextBlock(rest))
 	stopTyping()
 	if err != nil {
 		slog.Error("chat", "err", err)
@@ -346,7 +352,7 @@ func handleMedia(ctx context.Context, tg *Telegram, cfg config, chat *Chat, msg 
 	} else {
 		block = anthropic.NewImageBlockBase64(mediaType, b64)
 	}
-	answer, err := chat.ReplyBlocks(ctx, cfg.chatID, block, anthropic.NewTextBlock(question))
+	answer, err := chat.ReplyBlocks(ctx, cfg.chatID, normal, block, anthropic.NewTextBlock(question))
 	if err != nil {
 		slog.Error("chat media", "err", err)
 		return "Gagal mendapat jawaban: " + err.Error()
