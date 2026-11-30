@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -14,8 +13,6 @@ import (
 	"testing"
 	"time"
 	"unicode/utf16"
-
-	"github.com/anthropics/anthropic-sdk-go/v2"
 )
 
 // fakeLLM answers /v1/messages with the queued responses in order and records
@@ -87,9 +84,10 @@ func TestReplyRunsToolAndKeepsHistory(t *testing.T) {
 		t.Fatalf("Reply = %q, %v", got, err)
 	}
 
-	// Second request carries the tool result with the real status.json.
+	// Second request carries the tool result (get_vps_status now lives in workbench,
+	// so locally it is an unknown tool, which still exercises the round trip).
 	second, _ := json.Marshal(llm.requests[1]["messages"])
-	if !strings.Contains(string(second), `"tool_use_id":"tu_1"`) || !strings.Contains(string(second), `uptime_s`) {
+	if !strings.Contains(string(second), `"tool_use_id":"tu_1"`) || !strings.Contains(string(second), `unknown tool: get_vps_status`) {
 		t.Fatalf("tool result missing from second request: %s", second)
 	}
 
@@ -180,7 +178,7 @@ func TestSplitMessage(t *testing.T) {
 }
 
 // TestLiveOpenCode calls the real endpoint. It runs only when
-// LIVE_OPENCODE_API_KEY is set, and costs one small request.
+// LIVE_OPENCODE_API_KEY is set, and costs a few small requests.
 func TestLiveOpenCode(t *testing.T) {
 	key := os.Getenv("LIVE_OPENCODE_API_KEY")
 	if key == "" {
@@ -191,94 +189,34 @@ func TestLiveOpenCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	cfg, _ := loadConfig() // only for the LLM defaults
 	chat := NewChat(config{
-		llmBaseURL: cfg.llmBaseURL,
+		llmBaseURL: "https://opencode.ai/inference/go/anthropic",
 		llmKey:     key,
-		llmModel:   cfg.llmModel,
-		statusFile: "testdata/status.json",
+		llmModel:   "claude-haiku-5-5",
 	}, store)
-
+	if wbKey := os.Getenv("LIVE_WB_KEY"); wbKey != "" {
+		wb := NewWorkbench("https://mcp.trisatya.dev/mcp", wbKey)
+		if err := wb.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		defer wb.Close()
+		chat.UseWorkbench(wb)
+	}
 	ctx := context.Background()
-	answer, err := chat.Reply(ctx, 1, "Service apa saja yang jalan di VPS dan berapa persen memorinya? Satu kalimat.")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("answer: %s", answer)
-	_, history, _ := chat.store.Conversation(ctx, 1, 0)
-	t.Logf("saved %d messages (4 means the tool was used)", len(history))
-	if !strings.Contains(answer, "48") {
-		t.Errorf("answer does not mention mem_used_pct 48 from testdata")
-	}
-
-	answer, err = chat.Reply(ctx, 1, "berapa harga dollar saat ini jika dirupiahkan")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("answer: %s", answer)
-
-	answer, err = chat.Reply(ctx, 1, "siapa presiden indonesia sekarang dan sejak kapan?")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("answer: %s", answer)
-
 	for _, q := range []string{
-		"berikan harga perbandingan biznet dan sumopod",
-		"jelaskan singkat bedanya TCP dan UDP",
+		"Bagaimana kondisi VPS sekarang? Satu kalimat.",
+		"Berapa rupiah untuk 250 SGD hari ini?",
+		"Saya menabung Rp1.500.000 per bulan, bunga 5% per tahun dihitung bulanan, selama 5 tahun. Saldo akhirnya?",
+		"Penjualan 5 bulan: 120, 135, 150, 170, 190. Prediksi 3 bulan ke depan, singkat.",
 	} {
-		answer, err = chat.Reply(ctx, 1, q)
+		answer, err := chat.Reply(ctx, 1, q)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("Q: %s\nanswer: %s", q, answer)
-	}
-
-	if path := os.Getenv("LIVE_IMAGE"); path != "" {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		answer, err = chat.ReplyBlocks(ctx, 1, normal,
-			anthropic.NewImageBlockBase64("image/jpeg", base64.StdEncoding.EncodeToString(data)),
-			anthropic.NewTextBlock("Apa isi gambar ini? Dua kalimat."))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("image answer: %s", answer)
+		t.Logf("Q: %s\nA: %s", q, answer)
 	}
 	u, _ := chat.store.UsageSince(ctx, time.Now().Add(-time.Hour))
 	t.Logf("usage: %+v", u)
-	if q, err := chat.GoQuota(ctx); err == nil {
-		t.Logf("%s", q)
-	} else {
-		t.Errorf("GoQuota: %v", err)
-	}
-}
-
-func TestExchangeRateTool(t *testing.T) {
-	var gotQuery string
-	rates := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotQuery = r.URL.RawQuery
-		io.WriteString(w, `{"amount":1.0,"base":"USD","date":"2026-11-27","rates":{"IDR":18378}}`)
-	}))
-	defer rates.Close()
-	c := &Chat{ratesURL: rates.URL, http: rates.Client()}
-	ctx := context.Background()
-
-	out, isErr := c.runTool(ctx, "get_exchange_rate", []byte(`{"from":"usd","to":" idr "}`))
-	if isErr || !strings.Contains(out, `"IDR":18378`) || !strings.Contains(out, "ECB") {
-		t.Fatalf("got %q, isErr=%v", out, isErr)
-	}
-	if gotQuery != "amount=1&from=USD&to=IDR" {
-		t.Errorf("query = %q", gotQuery)
-	}
-
-	for _, bad := range []string{`{"from":"USD","to":"IDR&x=1"}`, `{"from":"../","to":"IDR"}`, `not json`} {
-		if _, isErr := c.runTool(ctx, "get_exchange_rate", []byte(bad)); !isErr {
-			t.Errorf("input %s should be rejected", bad)
-		}
-	}
 }
 
 func TestWikipediaTools(t *testing.T) {
@@ -317,79 +255,5 @@ func TestWikipediaTools(t *testing.T) {
 
 	if _, isErr := c.runTool(ctx, "wikipedia_article", []byte(`{"title":"Tidak_ada"}`)); !isErr {
 		t.Error("missing article should be an error")
-	}
-}
-
-func TestWebSearchTool(t *testing.T) {
-	var auth string
-	var body map[string]any
-	status := http.StatusOK
-	tavily := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth = r.Header.Get("Authorization")
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		w.WriteHeader(status)
-		io.WriteString(w, `{"results":[{"title":"Kurs hari ini","url":"https://example.com/kurs",`+
-			`"content":"USD 18.400","published_date":"Mon, 30 Nov 2026 01:00:00 GMT"}]}`)
-	}))
-	defer tavily.Close()
-	c := &Chat{tavilyURL: tavily.URL, tavilyKey: "tvly-test", http: tavily.Client()}
-	ctx := context.Background()
-
-	out, isErr := c.runTool(ctx, "web_search", []byte(`{"query":"kurs","topic":"news","time_range":"bogus"}`))
-	if isErr || !strings.Contains(out, "https://example.com/kurs") || !strings.Contains(out, "terbit: Mon, 30 Nov") {
-		t.Fatalf("got %q isErr=%v", out, isErr)
-	}
-	if auth != "Bearer tvly-test" || body["topic"] != "news" || body["search_depth"] != "basic" {
-		t.Errorf("auth=%q body=%v", auth, body)
-	}
-	if _, ok := body["time_range"]; ok {
-		t.Error("invalid time_range must not be forwarded")
-	}
-
-	status = 432
-	if out, isErr := c.runTool(ctx, "web_search", []byte(`{"query":"x"}`)); !isErr || !strings.Contains(out, "kuota") {
-		t.Errorf("432: %q", out)
-	}
-
-	noKey := NewChat(config{}, nil)
-	for _, tool := range noKey.tools {
-		if tool.OfTool.Name == "web_search" {
-			t.Error("web_search offered without TAVILY_API_KEY")
-		}
-	}
-	if _, isErr := noKey.runTool(ctx, "web_search", []byte(`{"query":"x"}`)); !isErr {
-		t.Error("web_search ran without a key")
-	}
-}
-
-func TestWebFetchTool(t *testing.T) {
-	var body map[string]any
-	tavily := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/extract" {
-			http.NotFound(w, r)
-			return
-		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		if body["urls"].([]any)[0] == "https://gagal.example/" {
-			io.WriteString(w, `{"results":[],"failed_results":[{"url":"https://gagal.example/","error":"Failed to retrieve content"}]}`)
-			return
-		}
-		io.WriteString(w, `{"results":[{"url":"https://sumopod.com/pricing","raw_content":"VPS 1 GB Rp50.000"}],"failed_results":[]}`)
-	}))
-	defer tavily.Close()
-	c := &Chat{tavilyURL: tavily.URL, tavilyKey: "tvly-test", http: tavily.Client()}
-	ctx := context.Background()
-
-	out, isErr := c.runTool(ctx, "web_fetch", []byte(`{"url":"https://sumopod.com/pricing","query":"harga VPS"}`))
-	if isErr || !strings.Contains(out, "Rp50.000") || body["query"] != "harga VPS" || body["format"] != "text" {
-		t.Fatalf("got %q isErr=%v body=%v", out, isErr, body)
-	}
-	if out, isErr := c.runTool(ctx, "web_fetch", []byte(`{"url":"https://gagal.example/"}`)); !isErr || !strings.Contains(out, "Failed to retrieve") {
-		t.Errorf("failed page: %q", out)
-	}
-	for _, bad := range []string{`{"url":"file:///etc/passwd"}`, `{"url":"localhost:3000"}`, `{"url":""}`} {
-		if _, isErr := c.runTool(ctx, "web_fetch", []byte(bad)); !isErr {
-			t.Errorf("%s should be rejected", bad)
-		}
 	}
 }

@@ -34,7 +34,6 @@ type config struct {
 	llmKey     string // empty disables chat; commands still work
 	llmBaseURL string
 	llmModel   string
-	tavilyKey  string // empty: no web_search tool
 
 	conversationIdle time.Duration
 
@@ -81,7 +80,7 @@ func main() {
 	}
 	slog.Info("started", "bot", name, "chat_id", cfg.chatID, "status_file", cfg.statusFile,
 		"workbench", chat != nil && chat.wb != nil,
-		"chat", chat != nil, "model", cfg.llmModel, "db", cfg.dbPath, "web_search", cfg.tavilyKey != "")
+		"chat", chat != nil, "model", cfg.llmModel, "db", cfg.dbPath)
 
 	if err := tg.SetMyCommands(ctx, commands); err != nil {
 		slog.Warn("setMyCommands", "err", err) // menu only; the bot works without it
@@ -104,7 +103,6 @@ func loadConfig() (config, error) {
 		llmKey:        os.Getenv("OPENCODE_API_KEY"),
 		llmBaseURL:    envOr("LLM_BASE_URL", "https://opencode.ai/inference/go/anthropic"),
 		llmModel:      envOr("LLM_MODEL", "claude-haiku-5-5"),
-		tavilyKey:     os.Getenv("TAVILY_API_KEY"),
 
 		conversationIdle: 3 * time.Hour,
 

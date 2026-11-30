@@ -9,13 +9,12 @@ minute by `trisatya.dev/scripts/status.sh`) and sends:
 
 `/ask <question>` goes to Claude (`/riset <topic>` runs a slower research mode:
 effort high, up to 20 tool rounds, cross-checked sources and a confidence level) (`claude-haiku-5-5` through OpenCode Go's
-Anthropic Messages endpoint) with tools: `calculate` (exact arithmetic),
-`forecast` (linear trend, CAGR, ~80% prediction range), `get_vps_status`,
-`get_exchange_rate` (ECB daily reference rates via api.frankfurter.dev), 
-`wikipedia_search` / `wikipedia_article` (id or en Wikipedia, plain text), and
-`web_search` + `web_fetch` (Tavily search and extract) when `TAVILY_API_KEY` is
-set. Claude's own server-side web search is not used: OpenCode Go accepts the
-tool but does not run it. History is kept
+Anthropic Messages endpoint). Locally it has only `wikipedia_search` /
+`wikipedia_article`; VPS status, exchange rates, the calculator, forecasting and
+Tavily web search are workbench plugins (`vps_status_get`,
+`exchange_rate_latest`, `calculator_evaluate`, `calculator_forecast`,
+`tavily_search`, `tavily_extract`), reached through the MCP connection below.
+The Tavily key is stored in workbench, not here. History is kept
 per chat in SQLite (`data/bot.db`); `/reset` starts a new conversation and
 only the current one is sent to the model; after `CONVERSATION_IDLE` (3h)
 without a question a new one starts on its own. Photos, images and PDFs (up to

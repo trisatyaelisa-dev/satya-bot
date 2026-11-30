@@ -121,3 +121,17 @@ func TestPDFAndUnsupportedFiles(t *testing.T) {
 		t.Errorf("unsupported files reached the model: %d requests", len(llm.requests))
 	}
 }
+
+func TestResearchModeAsksForMoreEffort(t *testing.T) {
+	llm := &fakeLLM{responses: []string{message("end_turn", `[{"type":"text","text":"hasil riset"}]`)}}
+	chat := newTestChat(t, llm)
+	if got := handle(context.Background(), nil, config{chatID: 7}, chat, &Message{Text: "/riset harga emas"}); got != "hasil riset" {
+		t.Fatalf("reply = %q", got)
+	}
+	req := llm.requests[0]
+	effort := req["output_config"].(map[string]any)["effort"]
+	system, _ := json.Marshal(req["system"])
+	if effort != "high" || !strings.Contains(string(system), "MODE RISET") {
+		t.Fatalf("effort=%v, research prompt present=%v", effort, strings.Contains(string(system), "MODE RISET"))
+	}
+}
