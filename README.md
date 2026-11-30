@@ -9,10 +9,11 @@ minute by `trisatya.dev/scripts/status.sh`) and sends:
 
 Any other text goes to Claude (`claude-haiku-5-5` through OpenCode Go's
 Anthropic Messages endpoint) with tools: `get_vps_status`,
-`get_exchange_rate` (ECB daily reference rates via api.frankfurter.dev), and
-`wikipedia_search` / `wikipedia_article` (id or en Wikipedia, plain text). It
-has no general web access; OpenCode Go accepts but does not run Claude's
-server-side web search tool. History is kept
+`get_exchange_rate` (ECB daily reference rates via api.frankfurter.dev), 
+`wikipedia_search` / `wikipedia_article` (id or en Wikipedia, plain text), and
+`web_search` (Tavily, basic depth, 1 credit per call) when `TAVILY_API_KEY` is
+set. Claude's own server-side web search is not used: OpenCode Go accepts the
+tool but does not run it. History is kept
 per chat in SQLite (`data/bot.db`); `/reset` starts a new conversation and
 only the current one is sent to the model. Without `OPENCODE_API_KEY` chat is
 off and the rest still works.

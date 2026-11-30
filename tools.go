@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,7 +20,7 @@ import (
 // Tools the model may call. Each one only reads fixed data sources; none
 // takes a URL, so the model cannot be steered into requests against services
 // on the VPS (grafana, keycloak on 127.0.0.1).
-var tools = []anthropic.ToolUnionParam{
+var baseTools = []anthropic.ToolUnionParam{
 	{OfTool: &anthropic.ToolParam{
 		Name: "get_vps_status",
 		Description: anthropic.String("Baca status VPS terbaru: uptime, memori, load, jumlah container, " +
@@ -84,6 +85,10 @@ func (c *Chat) runTool(ctx context.Context, name string, input []byte) (string, 
 		return c.wikipediaSearch(ctx, input)
 	case "wikipedia_article":
 		return c.wikipediaArticle(ctx, input)
+	case "web_search":
+		if c.tavilyKey != "" {
+			return c.webSearch(ctx, input)
+		}
 	}
 	return "unknown tool: " + name, true
 }
@@ -245,3 +250,94 @@ func (c *Chat) getJSON(ctx context.Context, u, agent string, out any) error {
 var htmlTag = regexp.MustCompile(`<[^>]*>`)
 
 func stripTags(s string) string { return html.UnescapeString(htmlTag.ReplaceAllString(s, "")) }
+
+// webSearchTool is offered only when TAVILY_API_KEY is set. Each call is one
+// Tavily credit (search_depth basic); the free plan has 1,000 a month.
+var webSearchTool = anthropic.ToolUnionParam{OfTool: &anthropic.ToolParam{
+	Name: "web_search",
+	Description: anthropic.String("Cari di web (Tavily). Mengembalikan sampai 5 hasil: judul, URL, " +
+		"tanggal terbit kalau ada, dan cuplikan isi. Untuk berita pilih topic news; untuk harga saham, " +
+		"komoditas, atau kripto pilih finance."),
+	InputSchema: anthropic.ToolInputSchemaParam{
+		Properties: map[string]any{
+			"query": map[string]any{"type": "string", "description": "Kata kunci pencarian"},
+			"topic": map[string]any{"type": "string", "enum": []string{"general", "news", "finance"},
+				"description": "Default general"},
+			"time_range": map[string]any{"type": "string", "enum": []string{"day", "week", "month", "year"},
+				"description": "Batasi ke hasil terbaru, opsional"},
+		},
+		Required: []string{"query"},
+	},
+}}
+
+func (c *Chat) webSearch(ctx context.Context, input []byte) (string, bool) {
+	var in struct {
+		Query     string `json:"query"`
+		Topic     string `json:"topic"`
+		TimeRange string `json:"time_range"`
+	}
+	if err := json.Unmarshal(input, &in); err != nil || strings.TrimSpace(in.Query) == "" {
+		return "input tidak valid: query wajib diisi", true
+	}
+	body := map[string]any{
+		"query":                  in.Query,
+		"search_depth":           "basic",
+		"max_results":            5,
+		"include_published_date": true,
+	}
+	switch in.Topic {
+	case "news", "finance":
+		body["topic"] = in.Topic
+	}
+	switch in.TimeRange {
+	case "day", "week", "month", "year":
+		body["time_range"] = in.TimeRange
+	}
+	payload, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tavilyURL+"/search", bytes.NewReader(payload))
+	if err != nil {
+		return err.Error(), true
+	}
+	req.Header.Set("Authorization", "Bearer "+c.tavilyKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "pencarian web gagal: " + stripURL(err).Error(), true
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		switch resp.StatusCode {
+		case 401:
+			return "pencarian web gagal: TAVILY_API_KEY ditolak", true
+		case 429, 432, 433:
+			return fmt.Sprintf("pencarian web gagal: kuota/limit Tavily habis (HTTP %d)", resp.StatusCode), true
+		}
+		return fmt.Sprintf("pencarian web gagal: HTTP %d %s", resp.StatusCode, msg), true
+	}
+	var res struct {
+		Results []struct {
+			Title         string `json:"title"`
+			URL           string `json:"url"`
+			Content       string `json:"content"`
+			PublishedDate string `json:"published_date"`
+		} `json:"results"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&res); err != nil {
+		return "respons Tavily tidak bisa dibaca: " + err.Error(), true
+	}
+	if len(res.Results) == 0 {
+		return "tidak ada hasil", false
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Hasil pencarian per %s:\n", time.Now().UTC().Format("2006-01-02"))
+	for i, r := range res.Results {
+		fmt.Fprintf(&b, "%d. %s\n   %s\n", i+1, r.Title, r.URL)
+		if r.PublishedDate != "" {
+			fmt.Fprintf(&b, "   terbit: %s\n", r.PublishedDate)
+		}
+		fmt.Fprintf(&b, "   %s\n", strings.TrimSpace(r.Content))
+	}
+	return b.String(), false
+}

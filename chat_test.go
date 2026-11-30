@@ -283,3 +283,45 @@ func TestWikipediaTools(t *testing.T) {
 		t.Error("missing article should be an error")
 	}
 }
+
+func TestWebSearchTool(t *testing.T) {
+	var auth string
+	var body map[string]any
+	status := http.StatusOK
+	tavily := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.WriteHeader(status)
+		io.WriteString(w, `{"results":[{"title":"Kurs hari ini","url":"https://example.com/kurs",`+
+			`"content":"USD 18.400","published_date":"Mon, 30 Nov 2026 01:00:00 GMT"}]}`)
+	}))
+	defer tavily.Close()
+	c := &Chat{tavilyURL: tavily.URL, tavilyKey: "tvly-test", http: tavily.Client()}
+	ctx := context.Background()
+
+	out, isErr := c.runTool(ctx, "web_search", []byte(`{"query":"kurs","topic":"news","time_range":"bogus"}`))
+	if isErr || !strings.Contains(out, "https://example.com/kurs") || !strings.Contains(out, "terbit: Mon, 30 Nov") {
+		t.Fatalf("got %q isErr=%v", out, isErr)
+	}
+	if auth != "Bearer tvly-test" || body["topic"] != "news" || body["search_depth"] != "basic" {
+		t.Errorf("auth=%q body=%v", auth, body)
+	}
+	if _, ok := body["time_range"]; ok {
+		t.Error("invalid time_range must not be forwarded")
+	}
+
+	status = 432
+	if out, isErr := c.runTool(ctx, "web_search", []byte(`{"query":"x"}`)); !isErr || !strings.Contains(out, "kuota") {
+		t.Errorf("432: %q", out)
+	}
+
+	noKey := NewChat(config{}, nil)
+	for _, tool := range noKey.tools {
+		if tool.OfTool.Name == "web_search" {
+			t.Error("web_search offered without TAVILY_API_KEY")
+		}
+	}
+	if _, isErr := noKey.runTool(ctx, "web_search", []byte(`{"query":"x"}`)); !isErr {
+		t.Error("web_search ran without a key")
+	}
+}

@@ -31,6 +31,7 @@ type config struct {
 	llmKey     string // empty disables chat; commands still work
 	llmBaseURL string
 	llmModel   string
+	tavilyKey  string // empty: no web_search tool
 }
 
 func main() {
@@ -61,7 +62,7 @@ func main() {
 		chat = NewChat(cfg, store)
 	}
 	slog.Info("started", "bot", name, "chat_id", cfg.chatID, "status_file", cfg.statusFile,
-		"chat", chat != nil, "model", cfg.llmModel, "db", cfg.dbPath)
+		"chat", chat != nil, "model", cfg.llmModel, "db", cfg.dbPath, "web_search", cfg.tavilyKey != "")
 
 	var wg sync.WaitGroup
 	wg.Go(func() { watch(ctx, tg, cfg) })
@@ -80,6 +81,7 @@ func loadConfig() (config, error) {
 		llmKey:        os.Getenv("OPENCODE_API_KEY"),
 		llmBaseURL:    envOr("LLM_BASE_URL", "https://opencode.ai/inference/go/anthropic"),
 		llmModel:      envOr("LLM_MODEL", "claude-haiku-5-5"),
+		tavilyKey:     os.Getenv("TAVILY_API_KEY"),
 	}
 	if cfg.token == "" {
 		return cfg, fmt.Errorf("TELEGRAM_BOT_TOKEN is empty")

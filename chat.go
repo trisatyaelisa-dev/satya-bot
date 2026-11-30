@@ -23,6 +23,10 @@ type Chat struct {
 	statusFile string
 	ratesURL   string // Frankfurter API base, overridden in tests
 	wikiURL    string // overrides https://<lang>.wikipedia.org in tests
+	tavilyURL  string
+	tavilyKey  string // empty: web_search is not offered to the model
+	tools      []anthropic.ToolUnionParam
+	system     string
 	http       *http.Client
 }
 
@@ -34,8 +38,7 @@ const (
 const systemPrompt = `Kamu adalah satya-bot, asisten pribadi di Telegram untuk pemilik VPS trisatya.dev.
 Jawab dengan bahasa yang dipakai pengguna, langsung ke inti, dan ringkas kecuali diminta detail.
 Tulis teks biasa tanpa Markdown: Telegram menampilkan tanda * dan # apa adanya.
-Kamu tidak punya akses internet selain lewat tool di bawah. Untuk info terkini di luar itu
-(berita, harga barang, cuaca), katakan terus terang bahwa kamu tidak bisa mengeceknya.
+Kamu tidak punya akses internet selain lewat tool di bawah.
 - Kondisi VPS atau service di dalamnya (grafana, keycloak, workbench): panggil get_vps_status.
 - Fakta umum (tokoh, tempat, sejarah, istilah, sains) yang perlu dipastikan atau mungkin sudah berubah:
   wikipedia_search lalu wikipedia_article, dan sebutkan bahwa sumbernya Wikipedia.
@@ -43,8 +46,17 @@ Kamu tidak punya akses internet selain lewat tool di bawah. Untuk info terkini d
   tanggal kursnya, karena itu kurs referensi ECB harian, bukan kurs real-time bank.
 Jangan mengarang angka yang tidak ada di hasil tool.`
 
+const promptWebSearch = `
+- Info terkini atau yang tidak ada di Wikipedia (berita, harga, jadwal, rilis produk, cuaca): panggil
+  web_search. Sebutkan sumbernya (nama situs atau URL) dan tanggal beritanya kalau ada.
+  Satu pencarian biasanya cukup; jangan mengulang pencarian yang sama.`
+
+const promptNoWebSearch = `
+- Untuk info terkini di luar tool di atas (berita, harga barang, cuaca), katakan terus terang bahwa
+  kamu tidak bisa mengeceknya.`
+
 func NewChat(cfg config, store *Store) *Chat {
-	return &Chat{
+	c := &Chat{
 		client: anthropic.NewClient(
 			option.WithBaseURL(cfg.llmBaseURL),
 			option.WithAPIKey(cfg.llmKey),
@@ -55,8 +67,16 @@ func NewChat(cfg config, store *Store) *Chat {
 		store:      store,
 		statusFile: cfg.statusFile,
 		ratesURL:   "https://api.frankfurter.dev/v1",
-		http:       &http.Client{Timeout: 10 * time.Second},
+		tavilyURL:  "https://api.tavily.com",
+		tavilyKey:  cfg.tavilyKey,
+		http:       &http.Client{Timeout: 20 * time.Second},
 	}
+	c.tools, c.system = baseTools, systemPrompt+promptNoWebSearch
+	if c.tavilyKey != "" {
+		c.tools = append(append([]anthropic.ToolUnionParam{}, baseTools...), webSearchTool)
+		c.system = systemPrompt + promptWebSearch
+	}
+	return c
 }
 
 // Reply runs one exchange: the user's text, as many tool rounds as the model
@@ -76,9 +96,9 @@ func (c *Chat) Reply(ctx context.Context, chatID int64, text string) (string, er
 		resp, err := c.client.Messages.New(ctx, anthropic.MessageNewParams{
 			Model:        c.model,
 			MaxTokens:    16000,
-			System:       []anthropic.TextBlockParam{{Text: systemPrompt}},
+			System:       []anthropic.TextBlockParam{{Text: c.system}},
 			Messages:     msgs,
-			Tools:        tools,
+			Tools:        c.tools,
 			CacheControl: anthropic.NewCacheControlEphemeralParam(),
 		},
 			// OpenCode Go asks clients to send a stable session id.
