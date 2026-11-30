@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 // Telegram is a minimal Bot API client: just the three methods this bot uses.
@@ -34,11 +36,11 @@ type Update struct {
 }
 
 type Message struct {
-	Chat Chat   `json:"chat"`
+	Chat TgChat `json:"chat"`
 	Text string `json:"text"`
 }
 
-type Chat struct {
+type TgChat struct {
 	ID int64 `json:"id"`
 }
 
@@ -62,6 +64,69 @@ func (t *Telegram) SendMessage(ctx context.Context, chatID int64, text string) e
 		"text":    text,
 	}, nil)
 }
+
+// SendLongMessage splits text that is over the sendMessage limit
+// ("1-4096 characters after entities parsing") into several messages.
+func (t *Telegram) SendLongMessage(ctx context.Context, chatID int64, text string) error {
+	for _, part := range splitMessage(text, maxMessageLen) {
+		if err := t.SendMessage(ctx, chatID, part); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SendTyping shows "typing..." in the chat. Telegram clears it after about 5
+// seconds or when the bot's next message arrives.
+func (t *Telegram) SendTyping(ctx context.Context, chatID int64) error {
+	return t.call(ctx, "sendChatAction", map[string]any{
+		"chat_id": chatID,
+		"action":  "typing",
+	}, nil)
+}
+
+const maxMessageLen = 4096
+
+// splitMessage cuts text into parts of at most limit UTF-16 code units,
+// preferring to break at a newline, then a space. UTF-16 is counted rather
+// than runes so that emoji (two units each) cannot push a part over the
+// limit if Telegram counts that way.
+func splitMessage(text string, limit int) []string {
+	var parts []string
+	for utf16Len(text) > limit {
+		cut := prefixWithin(text, limit)
+		if i := strings.LastIndex(text[:cut], "\n"); i > cut/2 {
+			cut = i + 1
+		} else if i := strings.LastIndex(text[:cut], " "); i > cut/2 {
+			cut = i + 1
+		}
+		parts = append(parts, strings.TrimRight(text[:cut], "\n "))
+		text = text[cut:]
+	}
+	if strings.TrimSpace(text) != "" || len(parts) == 0 {
+		parts = append(parts, strings.TrimRight(text, "\n "))
+	}
+	return parts
+}
+
+// prefixWithin returns the byte length of the longest prefix of s that is at
+// most limit UTF-16 code units.
+func prefixWithin(s string, limit int) int {
+	units := 0
+	for i, r := range s {
+		n := utf16.RuneLen(r)
+		if n < 0 {
+			n = 1
+		}
+		if units+n > limit {
+			return i
+		}
+		units += n
+	}
+	return len(s)
+}
+
+func utf16Len(s string) int { return len(utf16.Encode([]rune(s))) }
 
 func (t *Telegram) GetMe(ctx context.Context) (string, error) {
 	var me struct {

@@ -1,9 +1,10 @@
-// satya-bot sends VPS status notifications to one Telegram chat.
+// satya-bot is a personal Telegram bot for one chat.
 //
 // Two loops run side by side:
 //   - watch reads status.json every CHECK_INTERVAL and messages the chat when
 //     a service goes down or recovers, or when status.json stops updating.
-//   - poll long-polls Telegram for commands (/status) from that same chat.
+//   - poll long-polls Telegram for messages from that same chat: commands
+//     (/status, /reset) are handled here, anything else goes to Claude.
 package main
 
 import (
@@ -25,6 +26,11 @@ type config struct {
 	statusFile    string
 	checkInterval time.Duration
 	staleAfter    time.Duration
+
+	dbPath     string
+	llmKey     string // empty disables chat; commands still work
+	llmBaseURL string
+	llmModel   string
 }
 
 func main() {
@@ -43,11 +49,23 @@ func main() {
 		slog.Error("telegram getMe, is TELEGRAM_BOT_TOKEN right?", "err", err)
 		os.Exit(1)
 	}
-	slog.Info("started", "bot", name, "chat_id", cfg.chatID, "status_file", cfg.statusFile)
+
+	var chat *Chat
+	if cfg.llmKey != "" {
+		store, err := OpenStore(cfg.dbPath)
+		if err != nil {
+			slog.Error("open database", "path", cfg.dbPath, "err", err)
+			os.Exit(1)
+		}
+		defer store.Close()
+		chat = NewChat(cfg, store)
+	}
+	slog.Info("started", "bot", name, "chat_id", cfg.chatID, "status_file", cfg.statusFile,
+		"chat", chat != nil, "model", cfg.llmModel, "db", cfg.dbPath)
 
 	var wg sync.WaitGroup
 	wg.Go(func() { watch(ctx, tg, cfg) })
-	wg.Go(func() { poll(ctx, tg, cfg) })
+	wg.Go(func() { poll(ctx, tg, cfg, chat) })
 	wg.Wait()
 	slog.Info("stopped")
 }
@@ -58,6 +76,10 @@ func loadConfig() (config, error) {
 		statusFile:    envOr("STATUS_FILE", "/status/status.json"),
 		checkInterval: time.Minute,
 		staleAfter:    3 * time.Minute,
+		dbPath:        envOr("DB_PATH", "/data/bot.db"),
+		llmKey:        os.Getenv("OPENCODE_API_KEY"),
+		llmBaseURL:    envOr("LLM_BASE_URL", "https://opencode.ai/inference/go/anthropic"),
+		llmModel:      envOr("LLM_MODEL", "claude-haiku-5-5"),
 	}
 	if cfg.token == "" {
 		return cfg, fmt.Errorf("TELEGRAM_BOT_TOKEN is empty")
@@ -145,7 +167,7 @@ func check(cfg config, last *Status, unavailable *bool, send func(string) bool) 
 	}
 }
 
-func poll(ctx context.Context, tg *Telegram, cfg config) {
+func poll(ctx context.Context, tg *Telegram, cfg config, chat *Chat) {
 	var offset int64
 	for ctx.Err() == nil {
 		updates, err := tg.GetUpdates(ctx, offset)
@@ -165,28 +187,76 @@ func poll(ctx context.Context, tg *Telegram, cfg config) {
 				slog.Warn("ignoring message from unknown chat", "chat_id", u.Message.Chat.ID)
 				continue
 			}
-			if err := tg.SendMessage(ctx, cfg.chatID, reply(cfg, u.Message.Text)); err != nil {
+			text := handle(ctx, tg, cfg, chat, u.Message.Text)
+			if err := tg.SendLongMessage(ctx, cfg.chatID, text); err != nil {
 				slog.Error("send reply", "err", err)
 			}
 		}
 	}
 }
 
-func reply(cfg config, text string) string {
+const helpText = `Perintah:
+/status  ringkasan status VPS
+/reset   mulai percakapan baru (riwayat lama tetap tersimpan)
+
+Pesan lain dijawab oleh Claude.`
+
+// handle turns one incoming message into the reply text.
+func handle(ctx context.Context, tg *Telegram, cfg config, chat *Chat, text string) string {
 	// In groups a command can arrive as "/status@satya_bot". Stickers and
 	// photos arrive with empty text.
 	first, _, _ := strings.Cut(strings.TrimSpace(text), " ")
 	cmd, _, _ := strings.Cut(first, "@")
-	switch cmd {
-	case "/status":
+	switch {
+	case cmd == "/status":
 		s, err := ReadStatus(cfg.statusFile)
 		if err != nil {
 			return "status.json tidak bisa dibaca: " + err.Error()
 		}
 		return Summary(s, time.Now())
-	default:
-		return "Perintah: /status"
+	case cmd == "/start" || cmd == "/help":
+		return helpText
+	case strings.TrimSpace(text) == "":
+		return "Saya hanya bisa membaca pesan teks."
+	case chat == nil:
+		return "Chat belum aktif: OPENCODE_API_KEY belum diisi.\n\n" + helpText
+	case cmd == "/reset":
+		if _, err := chat.store.Reset(ctx, cfg.chatID); err != nil {
+			slog.Error("reset", "err", err)
+			return "Gagal memulai percakapan baru: " + err.Error()
+		}
+		return "Percakapan baru dimulai."
 	}
+
+	stopTyping := keepTyping(ctx, tg, cfg.chatID)
+	answer, err := chat.Reply(ctx, cfg.chatID, text)
+	stopTyping()
+	if err != nil {
+		slog.Error("chat", "err", err)
+		return "Gagal mendapat jawaban: " + err.Error()
+	}
+	return answer
+}
+
+// keepTyping refreshes the "typing..." status every 4 seconds (Telegram
+// shows it for at most 5) until the returned stop function is called.
+func keepTyping(ctx context.Context, tg *Telegram, chatID int64) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			if err := tg.SendTyping(ctx, chatID); err != nil && ctx.Err() == nil {
+				slog.Warn("sendChatAction", "err", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(4 * time.Second):
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
 }
 
 func sleep(ctx context.Context, d time.Duration) {

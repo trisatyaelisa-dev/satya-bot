@@ -5,11 +5,17 @@ services:
     image: ghcr.io/trisatyaelisa-dev/satya-bot:${IMAGE_TAG:-latest}
     build: .
     restart: unless-stopped
+    # Runs as the host user that owns ./data (deploy.sh sets BOT_USER), so the
+    # SQLite files stay readable for scripts/backup.sh on the host.
+    user: "${BOT_USER:-65532:65532}"
     env_file: .env
     environment:
       STATUS_FILE: /status/status.json
+      DB_PATH: /data/bot.db
     volumes:
       # Mount the directory, not the file: status.sh replaces status.json via
       # rename, and a single-file bind mount would keep pointing at the old one.
       - ${STATUS_DIR:-./testdata}:/status:ro
-    mem_limit: 32m
+      # Chat history (SQLite + its WAL files).
+      - ./data:/data
+    mem_limit: 64m

@@ -1,11 +1,17 @@
 # satya-bot
 
-Telegram bot that reports VPS status to one chat. It reads `status.json`
-(written every minute by `trisatya.dev/scripts/status.sh`) and sends:
+Personal Telegram bot for one chat. It reads `status.json` (written every
+minute by `trisatya.dev/scripts/status.sh`) and sends:
 
 - `DOWN <service>` / `UP <service> (pulih)` when a service changes state
 - `WARN ...` when status.json is missing or older than `STALE_AFTER`
 - a summary on `/status`
+
+Any other text goes to Claude (`claude-haiku-5-5` through OpenCode Go's
+Anthropic Messages endpoint) with one tool, `get_vps_status`. History is kept
+per chat in SQLite (`data/bot.db`); `/reset` starts a new conversation and
+only the current one is sent to the model. Without `OPENCODE_API_KEY` chat is
+off and the rest still works.
 
 Messages from any other chat are ignored and logged with their chat id.
 
@@ -20,6 +26,14 @@ bot reports a `WARN` right after it starts. That is expected.
 ## Test
 
     go test ./...
+    # one real request against OpenCode Go (costs a few hundred tokens)
+    LIVE_OPENCODE_API_KEY=... go test -run TestLiveOpenCode -v ./...
+
+## Backup
+
+`scripts/backup.sh` copies `data/bot.db` with SQLite's online backup API to
+`~/backups/satya-bot/bot-<timestamp>.db.gz` (14 days), from the trisatya
+crontab at 03:30. Restore steps are in the script header.
 
 ## Deploy
 

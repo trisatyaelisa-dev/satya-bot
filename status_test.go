@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -70,16 +71,25 @@ func TestStaleStatus(t *testing.T) {
 	}
 }
 
-func TestReply(t *testing.T) {
+func TestHandleCommands(t *testing.T) {
 	cfg := config{statusFile: "testdata/status.json"}
-	for _, text := range []string{"", "   ", "halo", "/start"} {
-		if got := reply(cfg, text); got != "Perintah: /status" {
-			t.Errorf("reply(%q) = %q", text, got)
+	ctx := context.Background()
+	cases := map[string]string{
+		"":       "Saya hanya bisa membaca pesan teks.",
+		"   ":    "Saya hanya bisa membaca pesan teks.",
+		"/start": helpText,
+		"/help":  helpText,
+		"halo":   "Chat belum aktif: OPENCODE_API_KEY belum diisi.\n\n" + helpText,
+		"/reset": "Chat belum aktif: OPENCODE_API_KEY belum diisi.\n\n" + helpText,
+	}
+	for text, want := range cases {
+		if got := handle(ctx, nil, cfg, nil, text); got != want {
+			t.Errorf("handle(%q) = %q, want %q", text, got, want)
 		}
 	}
 	for _, text := range []string{"/status", "/status@satya_bot", " /status now"} {
-		if got := reply(cfg, text); !strings.Contains(got, "UP   grafana 1ms") {
-			t.Errorf("reply(%q) = %q", text, got)
+		if got := handle(ctx, nil, cfg, nil, text); !strings.Contains(got, "UP   grafana 1ms") {
+			t.Errorf("handle(%q) = %q", text, got)
 		}
 	}
 }

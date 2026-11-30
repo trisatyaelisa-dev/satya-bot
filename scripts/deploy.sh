@@ -46,8 +46,10 @@ healthy() {
 # --force-recreate: a docs-only commit can yield the same image, and without a
 # fresh container there is no new "started" line for healthy() to find.
 start() {
+  mkdir -p data   # bind mount source for the SQLite chat history
   IMAGE_TAG="$(git rev-parse HEAD)"
-  export IMAGE_TAG
+  BOT_USER="$(id -u):$(id -g)"   # container writes ./data as this user
+  export IMAGE_TAG BOT_USER
   docker compose config -q &&
   docker compose pull -q &&
   docker compose up -d --remove-orphans --no-build --force-recreate
