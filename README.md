@@ -7,7 +7,7 @@ minute by `trisatya.dev/scripts/status.sh`) and sends:
 - `WARN ...` when status.json is missing or older than `STALE_AFTER`
 - a summary on `/status`
 
-Any other text goes to Claude (`claude-haiku-5-5` through OpenCode Go's
+`/ask <question>` goes to Claude (`claude-haiku-5-5` through OpenCode Go's
 Anthropic Messages endpoint) with tools: `get_vps_status`,
 `get_exchange_rate` (ECB daily reference rates via api.frankfurter.dev), 
 `wikipedia_search` / `wikipedia_article` (id or en Wikipedia, plain text), and

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -74,13 +75,16 @@ func TestStaleStatus(t *testing.T) {
 func TestHandleCommands(t *testing.T) {
 	cfg := config{statusFile: "testdata/status.json"}
 	ctx := context.Background()
+	noChat := "Chat belum aktif: OPENCODE_API_KEY belum diisi.\n\n" + helpText
 	cases := map[string]string{
-		"":       "Saya hanya bisa membaca pesan teks.",
-		"   ":    "Saya hanya bisa membaca pesan teks.",
-		"/start": helpText,
-		"/help":  helpText,
-		"halo":   "Chat belum aktif: OPENCODE_API_KEY belum diisi.\n\n" + helpText,
-		"/reset": "Chat belum aktif: OPENCODE_API_KEY belum diisi.\n\n" + helpText,
+		"":           "Saya hanya bisa membaca pesan teks.",
+		"   ":        "Saya hanya bisa membaca pesan teks.",
+		"/start":     helpText,
+		"/help":      helpText,
+		"halo":       "Untuk bertanya ke Claude, awali dengan /ask, misalnya:\n/ask halo\n\n" + helpText,
+		"/ask halo":  noChat,
+		"/reset":     noChat,
+		"/unknown x": "Untuk bertanya ke Claude, awali dengan /ask, misalnya:\n/ask /unknown x\n\n" + helpText,
 	}
 	for text, want := range cases {
 		if got := handle(ctx, nil, cfg, nil, text); got != want {
@@ -91,5 +95,27 @@ func TestHandleCommands(t *testing.T) {
 		if got := handle(ctx, nil, cfg, nil, text); !strings.Contains(got, "UP   grafana 1ms") {
 			t.Errorf("handle(%q) = %q", text, got)
 		}
+	}
+}
+
+func TestHandleAskNeedsQuestion(t *testing.T) {
+	chat := newTestChat(t, &fakeLLM{})
+	for _, text := range []string{"/ask", "/ask   ", "/ask@SattyaBot"} {
+		got := handle(context.Background(), nil, config{}, chat, text)
+		if !strings.HasPrefix(got, "Tulis pertanyaannya setelah /ask") {
+			t.Errorf("handle(%q) = %q", text, got)
+		}
+	}
+}
+
+func TestHandleAskSendsOnlyTheQuestion(t *testing.T) {
+	llm := &fakeLLM{responses: []string{message("end_turn", `[{"type":"text","text":"ok"}]`)}}
+	chat := newTestChat(t, llm)
+	if got := handle(context.Background(), nil, config{chatID: 7}, chat, "/ask@SattyaBot  halo dunia "); got != "ok" {
+		t.Fatalf("reply = %q", got)
+	}
+	msgs, _ := json.Marshal(llm.requests[0]["messages"])
+	if !strings.Contains(string(msgs), `"text":"halo dunia"`) {
+		t.Fatalf("model got %s", msgs)
 	}
 }

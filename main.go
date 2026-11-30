@@ -64,6 +64,10 @@ func main() {
 	slog.Info("started", "bot", name, "chat_id", cfg.chatID, "status_file", cfg.statusFile,
 		"chat", chat != nil, "model", cfg.llmModel, "db", cfg.dbPath, "web_search", cfg.tavilyKey != "")
 
+	if err := tg.SetMyCommands(ctx, commands); err != nil {
+		slog.Warn("setMyCommands", "err", err) // menu only; the bot works without it
+	}
+
 	var wg sync.WaitGroup
 	wg.Go(func() { watch(ctx, tg, cfg) })
 	wg.Go(func() { poll(ctx, tg, cfg, chat) })
@@ -198,40 +202,60 @@ func poll(ctx context.Context, tg *Telegram, cfg config, chat *Chat) {
 }
 
 const helpText = `Perintah:
-/status  ringkasan status VPS
-/reset   mulai percakapan baru (riwayat lama tetap tersimpan)
+/ask <pertanyaan>  tanya Claude, misalnya: /ask berapa kurs dollar hari ini?
+/status            ringkasan status VPS
+/reset             mulai percakapan baru dengan Claude (riwayat lama tetap tersimpan)
+/help              daftar perintah ini`
 
-Pesan lain dijawab oleh Claude.`
+// commands is the menu Telegram shows when the user types "/".
+var commands = []BotCommand{
+	{"ask", "Tanya Claude: /ask <pertanyaan>"},
+	{"status", "Ringkasan status VPS"},
+	{"reset", "Mulai percakapan baru dengan Claude"},
+	{"help", "Daftar perintah"},
+}
 
-// handle turns one incoming message into the reply text.
+// handle turns one incoming message into the reply text. Only /ask reaches
+// the model, so a stray message never spends quota.
 func handle(ctx context.Context, tg *Telegram, cfg config, chat *Chat, text string) string {
 	// In groups a command can arrive as "/status@satya_bot". Stickers and
 	// photos arrive with empty text.
-	first, _, _ := strings.Cut(strings.TrimSpace(text), " ")
+	first, rest, _ := strings.Cut(strings.TrimSpace(text), " ")
 	cmd, _, _ := strings.Cut(first, "@")
-	switch {
-	case cmd == "/status":
+	rest = strings.TrimSpace(rest)
+	switch cmd {
+	case "/status":
 		s, err := ReadStatus(cfg.statusFile)
 		if err != nil {
 			return "status.json tidak bisa dibaca: " + err.Error()
 		}
 		return Summary(s, time.Now())
-	case cmd == "/start" || cmd == "/help":
+	case "/start", "/help":
 		return helpText
-	case strings.TrimSpace(text) == "":
+	case "/ask", "/reset":
+		// handled below, both need the chat
+	case "":
 		return "Saya hanya bisa membaca pesan teks."
-	case chat == nil:
+	default:
+		return "Untuk bertanya ke Claude, awali dengan /ask, misalnya:\n/ask " + clip(text, 200) + "\n\n" + helpText
+	}
+
+	if chat == nil {
 		return "Chat belum aktif: OPENCODE_API_KEY belum diisi.\n\n" + helpText
-	case cmd == "/reset":
+	}
+	if cmd == "/reset" {
 		if _, err := chat.store.Reset(ctx, cfg.chatID); err != nil {
 			slog.Error("reset", "err", err)
 			return "Gagal memulai percakapan baru: " + err.Error()
 		}
 		return "Percakapan baru dimulai."
 	}
+	if rest == "" {
+		return "Tulis pertanyaannya setelah /ask, misalnya: /ask siapa penemu telepon?"
+	}
 
 	stopTyping := keepTyping(ctx, tg, cfg.chatID)
-	answer, err := chat.Reply(ctx, cfg.chatID, text)
+	answer, err := chat.Reply(ctx, cfg.chatID, rest)
 	stopTyping()
 	if err != nil {
 		slog.Error("chat", "err", err)
@@ -240,9 +264,19 @@ func handle(ctx context.Context, tg *Telegram, cfg config, chat *Chat, text stri
 	return answer
 }
 
+func clip(s string, n int) string {
+	if r := []rune(strings.TrimSpace(s)); len(r) > n {
+		return string(r[:n]) + "..."
+	}
+	return strings.TrimSpace(s)
+}
+
 // keepTyping refreshes the "typing..." status every 4 seconds (Telegram
 // shows it for at most 5) until the returned stop function is called.
 func keepTyping(ctx context.Context, tg *Telegram, chatID int64) (stop func()) {
+	if tg == nil { // tests
+		return func() {}
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {

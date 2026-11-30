@@ -128,6 +128,16 @@ func prefixWithin(s string, limit int) int {
 
 func utf16Len(s string) int { return len(utf16.Encode([]rune(s))) }
 
+type BotCommand struct {
+	Command     string `json:"command"`
+	Description string `json:"description"`
+}
+
+// SetMyCommands sets the command menu Telegram clients show for this bot.
+func (t *Telegram) SetMyCommands(ctx context.Context, cmds []BotCommand) error {
+	return t.call(ctx, "setMyCommands", map[string]any{"commands": cmds}, nil)
+}
+
 func (t *Telegram) GetMe(ctx context.Context) (string, error) {
 	var me struct {
 		Username string `json:"username"`
