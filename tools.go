@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -85,10 +86,14 @@ func (c *Chat) runTool(ctx context.Context, name string, input []byte) (string, 
 		return c.wikipediaSearch(ctx, input)
 	case "wikipedia_article":
 		return c.wikipediaArticle(ctx, input)
-	case "web_search":
-		if c.tavilyKey != "" {
+	case "web_search", "web_fetch":
+		if c.tavilyKey == "" {
+			break
+		}
+		if name == "web_search" {
 			return c.webSearch(ctx, input)
 		}
+		return c.webFetch(ctx, input)
 	}
 	return "unknown tool: " + name, true
 }
@@ -293,29 +298,6 @@ func (c *Chat) webSearch(ctx context.Context, input []byte) (string, bool) {
 	case "day", "week", "month", "year":
 		body["time_range"] = in.TimeRange
 	}
-	payload, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tavilyURL+"/search", bytes.NewReader(payload))
-	if err != nil {
-		return err.Error(), true
-	}
-	req.Header.Set("Authorization", "Bearer "+c.tavilyKey)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", userAgent)
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return "pencarian web gagal: " + stripURL(err).Error(), true
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		switch resp.StatusCode {
-		case 401:
-			return "pencarian web gagal: TAVILY_API_KEY ditolak", true
-		case 429, 432, 433:
-			return fmt.Sprintf("pencarian web gagal: kuota/limit Tavily habis (HTTP %d)", resp.StatusCode), true
-		}
-		return fmt.Sprintf("pencarian web gagal: HTTP %d %s", resp.StatusCode, msg), true
-	}
 	var res struct {
 		Results []struct {
 			Title         string `json:"title"`
@@ -324,8 +306,8 @@ func (c *Chat) webSearch(ctx context.Context, input []byte) (string, bool) {
 			PublishedDate string `json:"published_date"`
 		} `json:"results"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&res); err != nil {
-		return "respons Tavily tidak bisa dibaca: " + err.Error(), true
+	if err := c.tavily(ctx, "/search", body, &res); err != nil {
+		return "pencarian web gagal: " + err.Error(), true
 	}
 	if len(res.Results) == 0 {
 		return "tidak ada hasil", false
@@ -340,4 +322,91 @@ func (c *Chat) webSearch(ctx context.Context, input []byte) (string, bool) {
 		fmt.Fprintf(&b, "   %s\n", strings.TrimSpace(r.Content))
 	}
 	return b.String(), false
+}
+
+// webFetchTool reads one page through Tavily Extract. The fetch happens on
+// Tavily's side, so a URL like http://127.0.0.1:3000 cannot reach services
+// on this VPS. 1 credit per 5 successful pages (extract_depth basic).
+var webFetchTool = anthropic.ToolUnionParam{OfTool: &anthropic.ToolParam{
+	Name: "web_fetch",
+	Description: anthropic.String("Buka satu halaman web (biasanya URL dari hasil web_search) dan ambil " +
+		"isinya sebagai teks. Isi query agar yang diambil hanya bagian yang relevan."),
+	InputSchema: anthropic.ToolInputSchemaParam{
+		Properties: map[string]any{
+			"url":   map[string]any{"type": "string", "description": "URL lengkap http(s)"},
+			"query": map[string]any{"type": "string", "description": "Apa yang dicari di halaman itu, opsional"},
+		},
+		Required: []string{"url"},
+	},
+}}
+
+func (c *Chat) webFetch(ctx context.Context, input []byte) (string, bool) {
+	var in struct{ URL, Query string }
+	if err := json.Unmarshal(input, &in); err != nil {
+		return "input tidak valid: " + err.Error(), true
+	}
+	u, err := url.Parse(strings.TrimSpace(in.URL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "URL tidak valid: " + in.URL, true
+	}
+	body := map[string]any{"urls": []string{u.String()}, "extract_depth": "basic", "format": "text"}
+	if q := strings.TrimSpace(in.Query); q != "" {
+		body["query"] = q
+		body["chunks_per_source"] = 5
+	}
+	var res struct {
+		Results []struct {
+			URL        string `json:"url"`
+			RawContent string `json:"raw_content"`
+		} `json:"results"`
+		FailedResults []struct {
+			URL   string `json:"url"`
+			Error string `json:"error"`
+		} `json:"failed_results"`
+	}
+	if err := c.tavily(ctx, "/extract", body, &res); err != nil {
+		return "halaman gagal dibuka: " + err.Error(), true
+	}
+	if len(res.Results) == 0 {
+		reason := "tidak ada isi"
+		if len(res.FailedResults) > 0 {
+			reason = res.FailedResults[0].Error
+		}
+		return "halaman gagal dibuka: " + reason, true
+	}
+	text := res.Results[0].RawContent
+	if r := []rune(text); len(r) > maxArticleChars {
+		text = string(r[:maxArticleChars]) + "\n[...dipotong]"
+	}
+	return res.Results[0].URL + "\n\n" + text, false
+}
+
+// tavily POSTs a JSON body to a Tavily endpoint and decodes the response.
+func (c *Chat) tavily(ctx context.Context, path string, body, out any) error {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tavilyURL+path, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.tavilyKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return stripURL(err)
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(out)
+	case 401:
+		return errors.New("TAVILY_API_KEY ditolak")
+	case 429, 432, 433:
+		return fmt.Errorf("kuota/limit Tavily habis (HTTP %d)", resp.StatusCode)
+	}
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+	return fmt.Errorf("HTTP %d %s", resp.StatusCode, msg)
 }

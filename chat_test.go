@@ -218,6 +218,17 @@ func TestLiveOpenCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("answer: %s", answer)
+
+	for _, q := range []string{
+		"berikan harga perbandingan biznet dan sumopod",
+		"jelaskan singkat bedanya TCP dan UDP",
+	} {
+		answer, err = chat.Reply(ctx, 1, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("Q: %s\nanswer: %s", q, answer)
+	}
 }
 
 func TestExchangeRateTool(t *testing.T) {
@@ -323,5 +334,37 @@ func TestWebSearchTool(t *testing.T) {
 	}
 	if _, isErr := noKey.runTool(ctx, "web_search", []byte(`{"query":"x"}`)); !isErr {
 		t.Error("web_search ran without a key")
+	}
+}
+
+func TestWebFetchTool(t *testing.T) {
+	var body map[string]any
+	tavily := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/extract" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["urls"].([]any)[0] == "https://gagal.example/" {
+			io.WriteString(w, `{"results":[],"failed_results":[{"url":"https://gagal.example/","error":"Failed to retrieve content"}]}`)
+			return
+		}
+		io.WriteString(w, `{"results":[{"url":"https://sumopod.com/pricing","raw_content":"VPS 1 GB Rp50.000"}],"failed_results":[]}`)
+	}))
+	defer tavily.Close()
+	c := &Chat{tavilyURL: tavily.URL, tavilyKey: "tvly-test", http: tavily.Client()}
+	ctx := context.Background()
+
+	out, isErr := c.runTool(ctx, "web_fetch", []byte(`{"url":"https://sumopod.com/pricing","query":"harga VPS"}`))
+	if isErr || !strings.Contains(out, "Rp50.000") || body["query"] != "harga VPS" || body["format"] != "text" {
+		t.Fatalf("got %q isErr=%v body=%v", out, isErr, body)
+	}
+	if out, isErr := c.runTool(ctx, "web_fetch", []byte(`{"url":"https://gagal.example/"}`)); !isErr || !strings.Contains(out, "Failed to retrieve") {
+		t.Errorf("failed page: %q", out)
+	}
+	for _, bad := range []string{`{"url":"file:///etc/passwd"}`, `{"url":"localhost:3000"}`, `{"url":""}`} {
+		if _, isErr := c.runTool(ctx, "web_fetch", []byte(bad)); !isErr {
+			t.Errorf("%s should be rejected", bad)
+		}
 	}
 }
